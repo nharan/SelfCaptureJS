@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="h-100">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -16,201 +16,229 @@
       gtag('config', 'G-1M4K1B9WWW');
     </script>
 
-    <!-- Bootstrap core CSS -->
-    <link
-      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css"
-      rel="stylesheet"
-      integrity="sha384-T3c6CoIi6uLrA9TneNEoa7RxnatzjcDSCmG1MXxSR1GAsXEV/Dwwykc2MPK8M2HN"
-      crossorigin="anonymous"
-    />
-
-    <link rel="stylesheet" href="assets/styles/cm-chessboard.css" />
-
-    <!-- Custom styles for this template -->
-    <link rel="stylesheet" href="styles.css" />
-    <link rel="stylesheet" href="chessboard-1.0.0.min.css" type="text/css" />
-    
-    <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Roboto:wght@400;500&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@500;700&display=swap" rel="stylesheet">
+
+    <link rel="stylesheet" href="assets/styles/cm-chessboard.css" />
+    <link rel="stylesheet" href="styles.css" />
   </head>
-  <body class="d-flex flex-column h-100">
-    <!-- Begin page content -->
-    <main class="flex-shrink-0">
-      <div class="container">
-        <h1 class="mt-4 mb-4">♞ Self-Capture Chess ♟</h1>
-        <div class="card mb-4">
-          <div class="card-body">
-            <div class="d-flex justify-content-between align-items-center">
-              <p class="lead mb-0">Status: <span id="uiState" class="badge bg-secondary"></span></p>
-              <p class="fw-bold text-primary mb-0 mx-3" style="font-size: 1.1rem;">Drag pieces onto other pieces to <span class="text-danger">self-capture</span> them</p>
-              <div class="form-check form-switch">
-                <input class="form-check-input" type="checkbox" id="soundToggle" checked>
-                <label class="form-check-label" for="soundToggle">Sound</label>
-              </div>
-            </div>
+  <body>
+    <div class="page">
+      <header class="topbar">
+        <div class="brand">
+          <span class="logo"><img src="assets/images/pieces/wn.svg" alt="" /></span>
+          <h1>Self-Capture Chess</h1>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="round-btn" id="soundToggle" aria-pressed="true" aria-label="Move sounds">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path class="on-only" d="M16.5 9a4 4 0 0 1 0 6"></path><path class="off-only" d="M16 9l5 6M21 9l-5 6"></path></svg>
+          </button>
+          <button type="button" class="round-btn" id="musicToggle" aria-pressed="false" aria-label="Calm background music">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l10-2v13"></path><circle cx="6.5" cy="18" r="2.5"></circle><circle cx="16.5" cy="16" r="2.5"></circle><path class="off-only" d="M3 3l18 18"></path></svg>
+          </button>
+          <button type="button" class="pill-btn" id="menuOpen" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
+            <span class="label">Menu</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="layout">
+        <div class="board-column">
+          <div class="board-container" id="boardContainer">
+            <div id="board"></div>
+            <div class="board-overlay" id="boardOverlay" aria-hidden="true"></div>
+          </div>
+          <div class="review-bar" id="reviewBar" hidden>
+            <span id="reviewText">Looking back at your move.</span>
+            <button type="button" class="chip" id="reviewBack">Back to the game</button>
           </div>
         </div>
 
-        <div class="input-group mb-3">
-          <input type="text" class="form-control fw-light" id="fen" placeholder="FEN notation" />
-          <button class="btn btn-outline-secondary" id="copyFEN" type="button">
-            Copy FEN
-          </button>
-          <button class="btn btn-outline-secondary" id="setFEN" type="button">
-            Set FEN
-          </button>
-        </div>
-        
-        <div class="board-container">
-          <div id="board" style="width: 100%"></div>
-        </div>
+        <div class="side-column">
+          <section class="card status-card" aria-live="polite">
+            <p class="status-text" id="uiState">Your move</p>
+            <p class="status-side" id="sideLabel">You play white</p>
+          </section>
 
-        <div class="mt-4">
-          <div class="my-2 d-flex flex-wrap">
-            <button
-              type="button"
-              class="btn btn-outline-danger me-2 mb-2"
-              id="reset"
-            >
-              Reset
+          <section class="card coach-card" id="coachCard" aria-labelledby="coachTitle">
+            <div class="coach-head">
+              <span class="coach-avatar"><img src="assets/images/pieces/wn.svg" alt="" /></span>
+              <h2 id="coachTitle">Coach</h2>
+              <span class="pill" id="coachPill" hidden></span>
+            </div>
+            <div id="coachBody" aria-live="polite"></div>
+          </section>
+
+          <section class="card peek-card">
+            <div>
+              <p class="peek-title" id="peekLabel">
+                <svg viewBox="0 0 24 24" aria-hidden="true" width="24" height="24" fill="none" stroke="#2F6FD0" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                Peek
+              </p>
+              <p class="peek-help">See the reply before you let go.</p>
+            </div>
+            <button type="button" class="switch switch-peek" id="peekButton" role="switch" aria-checked="false" aria-labelledby="peekLabel"><span></span></button>
+          </section>
+
+          <div class="reminder">
+            <span class="swatch" aria-hidden="true"></span>
+            <p>A red square means you are capturing your own piece. <button type="button" class="link" id="showGuide">Show me how</button></p>
+          </div>
+
+          <div class="actions">
+            <button type="button" class="btn btn-primary" id="reset">
+              <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.6-5.9"></path><path d="M4 4v5h5"></path></svg>
+              New game
             </button>
-            <button
-              type="button"
-              class="btn btn-outline-primary me-2 mb-2"
-              id="makeMove"
-            >
-              AI Move
-            </button>
-            <button
-              type="button"
-              class="btn btn-outline-primary me-2 mb-2"
-              id="flipBoard"
-            >
+            <button type="button" class="btn" id="flipBoard">
+              <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"></path></svg>
               Flip
             </button>
-            <button
-              type="button"
-              class="btn btn-outline-success me-2 mb-2"
-              id="aiVsAi"
-            >
-              AI vs AI
+            <button type="button" class="btn" id="makeMove">
+              <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"></path></svg>
+              Move for me
             </button>
-            <button
-              type="button"
-              class="btn btn-outline-danger me-2 mb-2"
-              id="stopAiVsAi"
-            >
-              Stop AI Match
-            </button>
-            <button
-              type="button"
-              class="btn btn-outline-secondary me-2 mb-2"
-              id="shareButton"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-share" viewBox="0 0 16 16">
-                <path d="M13.5 1a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM11 2.5a2.5 2.5 0 1 1 .603 1.628l-6.718 3.12a2.499 2.499 0 0 1 0 1.504l6.718 3.12a2.5 2.5 0 1 1-.488.876l-6.718-3.12a2.5 2.5 0 1 1 0-3.256l6.718-3.12A2.5 2.5 0 0 1 11 2.5zm-8.5 4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm11 5.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/>
-              </svg>
-              Share
-            </button>
-            <button
-              type="button"
-              class="btn btn-outline-secondary me-2 mb-2"
-              id="peekButton"
-            >
-              👁️ Peek
-            </button>
-            <div class="flex-grow-1 d-sm-flex d-none mb-2">
-              <div class="input-group">
-                <label class="input-group-text" for="thinkingTime"
-                  >Thinking time:</label
-                >
-                <select class="form-select" id="thinkingTime">
-                  <option selected value="1">1s</option>
-                  <option value="3">3s</option>
-                  <option value="5">5s</option>
-                  <option value="10">10s</option>
-                </select>
-              </div>
-            </div>
-          </div>
-          <div class="flex-grow-1 d-sm-none d-flex mb-2">
-            <div class="input-group">
-              <label class="input-group-text" for="thinkingTime"
-                >Thinking time:</label
-              >
-              <select class="form-select" id="thinkingTime">
-                <option selected value="1">1s</option>
-                <option value="3">3s</option>
-                <option value="5">5s</option>
-                <option value="10">10s</option>
-              </select>
-            </div>
           </div>
         </div>
-        
-        <!-- Share Modal -->
-        <div class="modal fade" id="shareModal" tabindex="-1" aria-labelledby="shareModalLabel" aria-hidden="true">
-          <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-              <div class="modal-header">
-                <h5 class="modal-title" id="shareModalLabel">Share Board</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-              </div>
-              <div class="modal-body">
-                <ul class="nav nav-tabs" id="shareTab" role="tablist">
-                  <li class="nav-item" role="presentation">
-                    <button class="nav-link active" id="image-tab" data-bs-toggle="tab" data-bs-target="#image" type="button" role="tab" aria-controls="image" aria-selected="true">Image</button>
-                  </li>
-                </ul>
-                <div class="tab-content pt-3" id="shareTabContent">
-                  <div class="tab-pane fade show active" id="image" role="tabpanel" aria-labelledby="image-tab">
-                    <div class="text-center">
-                      <div id="boardImageContainer" class="mb-3">
-                        <canvas id="boardCanvas" style="max-width: 100%; height: auto;"></canvas>
-                      </div>
-                      <button type="button" class="btn btn-success" id="downloadImage">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-download" viewBox="0 0 16 16">
-                          <path d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5z"/>
-                          <path d="M7.646 11.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 10.293V1.5a.5.5 0 0 0-1 0v8.793L5.354 8.146a.5.5 0 1 0-.708.708l3 3z"/>
-                        </svg>
-                        Download
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+      </main>
+
+      <footer class="footer">
+        <span>© 2023 Self-Capture Chess</span>
+        <span>Computer opponent: Fairy-Stockfish, GPL-3.0 (<a href="js/engine/SOURCE.md">source</a>)</span>
+        <span>Pieces: Staunty, from lichess (<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>)</span>
+      </footer>
+    </div>
+
+    <!-- Menu: everything that is not needed on every move -->
+    <dialog class="menu" id="menu" aria-labelledby="menuTitle">
+      <div class="menu-head">
+        <h2 id="menuTitle">Menu</h2>
+        <button type="button" class="round-btn small" id="menuClose" aria-label="Close menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+        </button>
+      </div>
+
+      <section class="menu-section">
+        <h3>Coach</h3>
+        <div class="menu-row">
+          <span id="coachSwitchLabel">Comment on my moves</span>
+          <button type="button" class="switch" id="coachToggle" role="switch" aria-checked="true" aria-labelledby="coachSwitchLabel"><span></span></button>
         </div>
-        
-        <div class="card mt-4">
-          <div class="card-body">
-            <h5 class="card-title">About Self-Capture Chess</h5>
-            <p class="card-text">
-              Self-Capture Chess follows standard chess rules with one key difference: 
-              you can capture your own pieces! This adds a new strategic dimension to the game.
-            </p>
-          </div>
+      </section>
+
+      <section class="menu-section">
+        <h3>Watch a game</h3>
+        <p class="muted">The computer plays both sides.</p>
+        <div class="menu-pair">
+          <button type="button" class="btn btn-green" id="aiVsAi">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M8 5l11 7-11 7V5z"></path></svg>
+            Start
+          </button>
+          <button type="button" class="btn btn-sand" id="stopAiVsAi">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>
+            Stop
+          </button>
+        </div>
+      </section>
+
+      <section class="menu-section">
+        <h3 id="thinkLabel">Thinking time</h3>
+        <div class="segmented" id="thinkingTime" role="group" aria-labelledby="thinkLabel">
+          <button type="button" data-seconds="1" aria-pressed="true">1 s</button>
+          <button type="button" data-seconds="3" aria-pressed="false">3 s</button>
+          <button type="button" data-seconds="5" aria-pressed="false">5 s</button>
+          <button type="button" data-seconds="10" aria-pressed="false">10 s</button>
+        </div>
+      </section>
+
+      <section class="menu-section">
+        <h3>Share</h3>
+        <button type="button" class="btn btn-sand wide" id="shareButton">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"></path></svg>
+          Download a picture of the board
+        </button>
+      </section>
+
+      <section class="menu-section">
+        <label class="menu-label" for="fen">Position code (FEN)</label>
+        <input type="text" id="fen" spellcheck="false" autocomplete="off" />
+        <div class="menu-pair">
+          <button type="button" class="btn btn-sand" id="copyFEN">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path></svg>
+            Copy
+          </button>
+          <button type="button" class="btn btn-sand" id="setFEN">Load</button>
+        </div>
+      </section>
+
+      <section class="menu-section">
+        <h3>Sound</h3>
+        <div class="menu-row">
+          <span id="fxLabel">Move sounds</span>
+          <button type="button" class="switch" id="soundSwitch" role="switch" aria-checked="true" aria-labelledby="fxLabel"><span></span></button>
+        </div>
+        <div class="menu-row">
+          <span id="musicLabel">Calm background music</span>
+          <button type="button" class="switch" id="musicSwitch" role="switch" aria-checked="false" aria-labelledby="musicLabel"><span></span></button>
+        </div>
+      </section>
+
+      <section class="menu-about">
+        <h3>How it is different</h3>
+        <p>Normal chess rules, plus one: you may capture your own pieces. Only the king is safe.</p>
+        <button type="button" class="link" id="showGuideMenu">Show the three-step guide again</button>
+      </section>
+    </dialog>
+
+    <!-- First visit: three-step guide -->
+    <dialog class="guide" id="guide" aria-labelledby="guideTitle">
+      <div class="guide-top">
+        <p class="guide-kicker">How this chess is different</p>
+        <p class="guide-count" id="guideCount">Step 1 of 3</p>
+      </div>
+      <div class="guide-body">
+        <div class="mini-board" id="guideBoard" aria-hidden="true"></div>
+        <div class="guide-text" id="guideText"></div>
+      </div>
+      <div class="guide-bottom">
+        <button type="button" class="link" id="guideSkip">Skip</button>
+        <div class="guide-dots" id="guideDots" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div class="guide-nav">
+          <button type="button" class="btn" id="guideBack">Back</button>
+          <button type="button" class="btn btn-primary" id="guideNext">Next</button>
         </div>
       </div>
-    </main>
-    
-    <footer class="footer mt-auto py-3 bg-light">
-      <div class="container text-center">
-        <span class="text-muted">© 2023 Self-Capture Chess</span>
+    </dialog>
+
+    <!-- Picture of the board -->
+    <dialog class="sheet" id="shareModal" aria-labelledby="shareModalLabel">
+      <div class="menu-head">
+        <h2 id="shareModalLabel">Picture of the board</h2>
+        <button type="button" class="round-btn small" id="shareClose" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+        </button>
       </div>
-    </footer>
-    
-    <!-- Bootstrap Bundle with Popper -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js" 
-            integrity="sha384-C6RzsynM9kWDrMNeT87bh95OGNyZPhcTNXj1NW7RuBCsyN/o0jlpcV8Qyq46cDfL" 
-            crossorigin="anonymous"></script>
-    
-    <!-- html2canvas for board image capture -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+      <div id="boardImageContainer"><canvas id="boardCanvas"></canvas></div>
+      <button type="button" class="btn btn-primary wide" id="downloadImage">
+        <svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"></path></svg>
+        Download
+      </button>
+    </dialog>
+
+    <!-- Yes / no question -->
+    <dialog class="sheet small" id="confirmDialog" aria-labelledby="confirmText">
+      <p id="confirmText"></p>
+      <div class="menu-pair">
+        <button type="button" class="btn" id="confirmNo">Keep playing</button>
+        <button type="button" class="btn btn-primary" id="confirmYes">New game</button>
+      </div>
+    </dialog>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <script src="js/selfcapture.js"></script>
+    <script type="module" src="js/main.js"></script>
   </body>
-  <script src="js/selfcapture.js"></script>
-  <script type="module" src="js/main.js"></script>
 </html>

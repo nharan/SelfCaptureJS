@@ -1,0 +1,105 @@
+// Web worker around the WebAssembly build of the engine (a patched
+// Fairy-Stockfish, see SOURCE.md). The engine is single-threaded and every
+// command runs to completion, so a search simply blocks this worker until the
+// best move is known. Requests are answered in the order they arrive.
+//
+// Request:  { id, variant, position, movetime, depth, multipv, searchmoves, hash }
+//   variant      a variant from variants.ini, e.g. "selfcapture"
+//   position     what follows "position" in UCI, e.g. "fen <fen>" or "startpos moves e2e4"
+//   movetime     thinking time in milliseconds
+//   depth        optional search depth limit (with or instead of movetime)
+//   multipv      optional number of lines to report (default 1)
+//   searchmoves  optional list of moves to restrict the search to
+//   hash         optional hash table size in MB (default 64)
+// Reply:    { id, best, score, depth, pv, lines } or { id, error }
+//   best      the move in UCI notation (e2e4, e7e8q), or null if there is none
+//   score     { cp } or { mate } from the side to move's point of view
+//   pv        the expected continuation, starting with the best move
+//   lines     one { move, pv, score, depth } per reported line, best first
+
+importScripts("fairy-stockfish.js");
+
+let output = [];
+let currentVariant = null;
+let currentMultiPv = 1;
+let currentHash = 64;
+
+const engineReady = (async () => {
+  const [module, variants] = await Promise.all([
+    FairyStockfish({ print: (line) => output.push(line), printErr: (line) => output.push(line) }),
+    fetch("variants.ini").then((r) => {
+      if (!r.ok) throw new Error("variants.ini: HTTP " + r.status);
+      return r.text();
+    }),
+  ]);
+  module.FS.writeFile("/variants.ini", variants);
+  const send = (cmd) => module.ccall("uci_command", null, ["string"], [cmd]);
+  send("uci");
+  send("setoption name VariantPath value /variants.ini");
+  send("setoption name Hash value " + currentHash);
+  return send;
+})();
+
+// Reads the engine's "info" and "bestmove" lines into a reply
+function readOutput(lines) {
+  const reply = { best: null, score: null, depth: 0, pv: [], lines: [] };
+  const byRank = new Map();
+  for (const line of lines) {
+    let m;
+    if ((m = /^info depth (\d+) .*?score (cp|mate) (-?\d+)( (?:upper|lower)bound)?(?:.*? pv (.*))?$/.exec(line))) {
+      const rank = +(/ multipv (\d+)/.exec(line) || [0, 1])[1];
+      const entry = { depth: +m[1], score: { [m[2]]: +m[3] }, pv: m[5] ? m[5].trim().split(/\s+/) : [], bound: !!m[4] };
+      // Later lines replace earlier ones, but a score that is only a bound (the
+      // search ran out of time inside an iteration) or a line without moves
+      // never replaces a complete one
+      if (!byRank.has(rank) || (!entry.bound && entry.pv.length)) byRank.set(rank, entry);
+    } else if ((m = /^bestmove (\S+)/.exec(line))) {
+      reply.best = m[1] === "(none)" ? null : m[1];
+    }
+  }
+  const ranks = [...byRank.keys()].sort((a, b) => a - b);
+  for (const rank of ranks) {
+    const entry = byRank.get(rank);
+    reply.lines.push({ move: entry.pv[0] || null, pv: entry.pv, score: entry.score, depth: entry.depth });
+  }
+  const first = reply.lines[0];
+  if (first) {
+    reply.score = first.score;
+    reply.depth = first.depth;
+    reply.pv = first.pv;
+  }
+  reply.lines = reply.lines.filter((l) => l.move);
+  return reply;
+}
+
+onmessage = async (event) => {
+  const { id, variant, position, movetime, depth, multipv, searchmoves, hash } = event.data;
+  try {
+    const send = await engineReady;
+    if (hash && hash !== currentHash) {
+      send("setoption name Hash value " + hash);
+      currentHash = hash;
+    }
+    if (variant !== currentVariant) {
+      send("setoption name UCI_Variant value " + variant);
+      send("ucinewgame");
+      currentVariant = variant;
+    }
+    const wanted = Math.max(1, multipv | 0);
+    if (wanted !== currentMultiPv) {
+      send("setoption name MultiPV value " + wanted);
+      currentMultiPv = wanted;
+    }
+    output = [];
+    send("position " + position);
+    let go = "go";
+    if (depth) go += " depth " + (depth | 0);
+    if (movetime || !depth) go += " movetime " + Math.max(10, movetime | 0);
+    if (searchmoves && searchmoves.length) go += " searchmoves " + searchmoves.join(" ");
+    send(go);
+
+    postMessage({ id, ...readOutput(output) });
+  } catch (error) {
+    postMessage({ id, error: String(error) });
+  }
+};

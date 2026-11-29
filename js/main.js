@@ -1,2142 +1,1402 @@
-import { Chessboard, MARKER_TYPE, INPUT_EVENT_TYPE, COLOR } from "../cm-chessboard/Chessboard.js";
-import { Arrows, ARROW_TYPE } from "../cm-chessboard/extensions/arrows/Arrows.js";
+import { Chessboard, MARKER_TYPE, INPUT_EVENT_TYPE } from "../cm-chessboard/Chessboard.js";
+import { StrongEngine } from "./strong-engine.js";
+import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, sideName } from "./coach.js";
+import { Music } from "./music.js";
 
-var game_over = false;
+/* ---------- small helpers ---------- */
 
-// get elements
-const fen = document.getElementById("fen");
-const setFEN = document.getElementById("setFEN");
-const copyFEN = document.getElementById("copyFEN");
-const reset = document.getElementById("reset");
-const makeMove = document.getElementById("makeMove");
-const flipBoard = document.getElementById("flipBoard");
-const aiMove = document.getElementById("aiMove");
-const uiState = document.getElementById("uiState");
-const thinkingTime = document.getElementById("thinkingTime");
-const soundToggle = document.getElementById("soundToggle");
-// Add AI vs AI button
-const aiVsAi = document.getElementById("aiVsAi");
-// Add stop AI vs AI button
-const stopAiVsAi = document.getElementById("stopAiVsAi");
-// Add Peek button
-const peekButton = document.getElementById("peekButton");
+const $ = (id) => document.getElementById(id);
 
-// Flag to track if AI vs AI match is running
-let aiVsAiRunning = false;
+// Builds an element: el("p", { class: "x", text: "Hello" }, child, ...)
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (value !== false && value != null) node.setAttribute(key, value === true ? "" : value);
+  }
+  for (const child of children.flat()) if (child) node.append(child);
+  return node;
+}
 
-// Chess sounds
-const sounds = {
-  // Basic chess sounds
-  click: new Audio('assets/sounds/click.mp3'),
-  move: new Audio('assets/sounds/move.mp3'),
-  capture: new Audio('assets/sounds/capture.mp3'),
-  castle: new Audio('assets/sounds/castle.mp3'),
-  check: new Audio('assets/sounds/move-check.mp3'),
-  
-  // Evaluation-based sounds (commented out for now)
-  /*
-  bad2: new Audio('assets/sounds/bad2.mp3'),
-  bad1: new Audio('assets/sounds/bad1.mp3'),
-  neutral: new Audio('assets/sounds/neutral.mp3'),
-  good1: new Audio('assets/sounds/good1.mp3'),
-  good2: new Audio('assets/sounds/good2.mp3')
-  */
+// Settings kept between visits
+const store = {
+  get(key, fallback) {
+    try {
+      const value = localStorage.getItem("scc." + key);
+      return value === null ? fallback : JSON.parse(value);
+    } catch (error) {
+      return fallback;
+    }
+  },
+  set(key, value) {
+    try {
+      localStorage.setItem("scc." + key, JSON.stringify(value));
+    } catch (error) {
+      /* private mode: the setting lasts for this visit only */
+    }
+  },
 };
 
-// Sound enabled flag
-let soundEnabled = true;
+const pieceImage = (piece) => `assets/images/pieces/${piece === piece.toUpperCase() ? "w" : "b"}${piece.toLowerCase()}.svg`;
+const colorOf = (piece) => (piece === piece.toUpperCase() ? "w" : "b");
 
-// Function to play a chess sound
+/* ---------- elements ---------- */
+
+const fenInput = $("fen");
+const uiState = $("uiState");
+const sideLabel = $("sideLabel");
+const overlay = $("boardOverlay");
+const coachCard = $("coachCard");
+const coachBody = $("coachBody");
+const coachPill = $("coachPill");
+const reviewBar = $("reviewBar");
+const peekButton = $("peekButton");
+
+/* ---------- sounds ---------- */
+
+const sounds = {
+  click: new Audio("assets/sounds/click.mp3"),
+  move: new Audio("assets/sounds/move.mp3"),
+  capture: new Audio("assets/sounds/capture.mp3"),
+  castle: new Audio("assets/sounds/castle.mp3"),
+  check: new Audio("assets/sounds/move-check.mp3"),
+};
+
+let soundEnabled = store.get("sound", true);
+
 function playSound(soundType) {
   if (!soundEnabled) return;
-  
-  // Stop any currently playing sounds
-  Object.values(sounds).forEach(sound => {
+  Object.values(sounds).forEach((sound) => {
     sound.pause();
     sound.currentTime = 0;
   });
-  
-  // Play the requested sound
-  if (sounds[soundType]) {
-    sounds[soundType].play();
-  }
+  if (sounds[soundType]) sounds[soundType].play().catch(() => {});
 }
 
-/*
-// Function to play sound based on move evaluation (commented out for now)
-function playSoundFeedback(evaluation) {
-  if (!soundEnabled) return;
-  
-  // Mute previous sounds
-  Object.values(sounds).forEach(sound => {
-    sound.pause();
-    sound.currentTime = 0;
-  });
-  
-  // Play appropriate sound based on evaluation score
-  if (evaluation <= -2) {
-    sounds.bad2.play();
-  } else if (evaluation <= -0.5) {
-    sounds.bad1.play();
-  } else if (evaluation < 0.5) {
-    sounds.neutral.play();
-  } else if (evaluation < 2) {
-    sounds.good1.play();
-  } else {
-    sounds.good2.play();
-  }
+function playMoveSound(moveResult) {
+  if (game.gameStatus().check) playSound("check");
+  else if (moveResult && moveResult.includes("x")) playSound("capture");
+  else if (moveResult && moveResult.includes("O-O")) playSound("castle");
+  else playSound("move");
 }
-*/
 
-// initialise engine
-var game = new engine();
+const music = new Music();
+let musicOn = false;
 
-// initialise chessboard
-const board = new Chessboard(document.getElementById("board"), {
-  position: game.getFEN(),
+/* ---------- game state ---------- */
+
+// The rules and the game state. This engine also plays the computer's moves
+// itself if the strong engine can not be loaded.
+const game = new engine();
+
+// The computer opponent: the strong engine in a web worker. Peek asks it too.
+const strongEngine = new StrongEngine("selfcapture");
+
+// The coach has an engine of its own, so that it never keeps the opponent waiting
+let coachEngine = null;
+let coach = null;
+function getCoach() {
+  if (!coach) {
+    coachEngine = new StrongEngine("selfcapture", { hash: 16 });
+    coach = new Coach(coachEngine);
+  }
+  return coach;
+}
+
+let game_over = false;
+let aiVsAiRunning = false;
+let aiThinking = false;
+// Changes whenever the position is replaced (new game, load, take back), so
+// that the reply to a search started before that is not played into it.
+let gameEpoch = 0;
+// Changes with every move, so that late coach and Peek answers are dropped
+let positionToken = 0;
+let humanSide = "w";
+let thinkingSeconds = store.get("think", 1);
+let peekOn = false;
+let coachOn = store.get("coach", true);
+// The better move is being shown on the position before the player's move
+let reviewing = false;
+// The player's last move, for the coach and for taking it back
+let lastHuman = null;
+
+// The move number is counted here: the rules engine starts its own count
+// again whenever a position is set, which Peek and taking back both do.
+let fullStart = 1;
+let startTurn = "w";
+let plies = 0;
+const fullMove = () => fullStart + Math.floor((plies + (startTurn === "b" ? 1 : 0)) / 2);
+
+// The position code, with even spacing and the move number from above
+const fenNow = () => {
+  const fields = game.getFEN().trim().split(/\s+/);
+  fields[5] = String(fullMove());
+  return fields.join(" ");
+};
+const sideToMove = () => fenNow().split(" ")[1];
+const pieceAt = (square, fen = fenNow()) => parseFen(fen).squares[square] || null;
+
+function abandonAiSearch() {
+  gameEpoch++;
+  strongEngine.cancel();
+}
+
+/* ---------- the board ---------- */
+
+const board = new Chessboard($("board"), {
+  position: fenNow(),
   sprite: { url: "assets/images/chessboard-sprite-staunty.svg" },
   animationDuration: 200,
   style: {
+    cssClass: "selfcapture",
     moveFromMarker: MARKER_TYPE.frame,
     moveToMarker: MARKER_TYPE.frame,
-  }
+  },
 });
 
-// Initialize the Arrows extension for Peek mode
-const arrows = new Arrows(board, {
-  sprite: {
-    url: "./assets/images/chessboard-arrows.svg",
-    size: 40,
-    cache: true
-  }
-});
+// Square marks drawn by the board itself, under the pieces
+const MARK = {
+  last: { class: "marker-last", slice: "markerSquare" },
+  red: { class: "marker-red", slice: "markerSquare" },
+  redFrame: { class: "marker-red-frame", slice: "markerFrame" },
+};
 
-// Add custom styling for arrows directly to ensure visibility
-const arrowsStyle = document.createElement('style');
-arrowsStyle.textContent = `
-  .cm-chessboard .arrow-default .arrow-head, 
-  .cm-chessboard .arrow-danger .arrow-head {
-    fill-opacity: 1 !important;
+let lastMove = null;
+function setLastMove(from, to) {
+  lastMove = from ? { from, to } : null;
+  drawLastMove();
+}
+function drawLastMove() {
+  board.removeMarkers(MARK.last);
+  if (lastMove && !reviewing) {
+    board.addMarker(MARK.last, lastMove.from);
+    board.addMarker(MARK.last, lastMove.to);
   }
-  
-  .cm-chessboard .arrow-default .arrow-line,
-  .cm-chessboard .arrow-danger .arrow-line {
-    stroke-width: 6px !important;
-    visibility: visible !important;
-    opacity: 0.85 !important;
-  }
-  
-  .cm-chessboard .arrow-default .arrow-head {
-    fill: blue !important;
-  }
-  
-  .cm-chessboard .arrow-default .arrow-line {
-    stroke: blue !important;
-  }
-`;
-document.head.appendChild(arrowsStyle);
-
-// Peek mode variables
-let peekModeEnabled = false;
-let currentPeekArrow = null;
-let lastHoveredSquare = null;
-let lastPeekCalculationTime = null;
-let isPeekCalculating = false;
-const PEEK_THROTTLE_DELAY = 250; // Increased from 100ms to 250ms to reduce calculations
-
-// Cache for peek calculations to avoid recalculating the same moves
-const peekResultCache = new Map(); // Map<fromSquare_toSquare, {result}>
-const MAX_CACHE_SIZE = 30; // Limit cache size to prevent memory issues
-
-// Add CSS for self-capture highlight
-const selfCaptureStyle = document.createElement('style');
-selfCaptureStyle.textContent = `
-  /* Add hover highlight to squares with same color pieces */
-  .cm-chessboard .square.self-capture-highlight {
-    fill: rgba(255, 0, 0, 0.5) !important;
-  }
-`;
-document.head.appendChild(selfCaptureStyle);
-
-// Track which piece is being dragged and from where
-let draggedPieceSquare = null;
-let draggedPieceColor = null;
-
-// Listen for board events to implement self-capture highlighting
-// This function doesn't exist in the CM-Chessboard library - commented out to fix error
-// board.addPositionChangeListener((oldFen, newFen) => {
-//   // Reset highlights when board position changes
-//   removeAllHighlights();
-// });
-
-// Helper function to check if a square has same color piece as dragged piece
-function shouldHighlightForSelfCapture(targetSquare) {
-  if (!draggedPieceSquare || !draggedPieceColor) return false;
-  
-  // Get the piece at the target square
-  const position = game.getFEN().split(' ')[0];
-  const targetPiece = getPieceAtSquare(position, targetSquare);
-  
-  // If there's a piece and it's the same color as the dragged piece
-  if (targetPiece) {
-    const targetColor = targetPiece === targetPiece.toUpperCase() ? 'w' : 'b';
-    return targetColor === draggedPieceColor;
-  }
-  
-  return false;
 }
 
-// Remove all self-capture highlights
-function removeAllHighlights() {
-  document.querySelectorAll('.square.self-capture-highlight').forEach(square => {
-    square.classList.remove('self-capture-highlight');
-  });
+function setRedSquare(square) {
+  board.removeMarkers(MARK.red);
+  board.removeMarkers(MARK.redFrame);
+  if (square) {
+    board.addMarker(MARK.red, square);
+    board.addMarker(MARK.redFrame, square);
+  }
 }
 
-// Add custom input handler for the board
-function customBoardInputHandler(event) {
-  // Call the original input handler
-  const result = inputHandler(event);
-  
-  // Handle drag start - track which piece is being dragged
-  if (event.type === INPUT_EVENT_TYPE.moveInputStarted) {
-    const position = game.getFEN().split(' ')[0];
-    const pieceAtSquare = getPieceAtSquare(position, event.square);
-    
-    if (pieceAtSquare) {
-      draggedPieceSquare = event.square;
-      draggedPieceColor = pieceAtSquare === pieceAtSquare.toUpperCase() ? 'w' : 'b';
-      console.log(`Dragging ${draggedPieceColor} piece from ${draggedPieceSquare}`);
-    }
-  }
-  
-  return result;
+// Ghost pieces and arrows are drawn over the board. Each belongs to a group
+// ("peek", "coach", "review") so that it can be cleared with the others of
+// its kind, and all are drawn again when the board is flipped.
+let overlayItems = [];
+
+function boardCell(square) {
+  const flipped = board.getOrientation() === "b";
+  const file = square.charCodeAt(0) - 97;
+  const row = 8 - Number(square[1]);
+  return { col: flipped ? 7 - file : file, row: flipped ? 7 - row : row };
 }
 
-// Modify the board to use our custom input handler
-board.enableMoveInput(customBoardInputHandler);
-
-// Add the highlighting functionality in a safe way
-document.addEventListener('DOMContentLoaded', () => {
-  // Poll for SVG elements since they might not be immediately available
-  const checkForBoardSquares = setInterval(() => {
-    const squares = document.querySelectorAll('.cm-chessboard .board .square');
-    
-    if (squares.length > 0) {
-      clearInterval(checkForBoardSquares);
-      
-      // Track piece dragging state
-      let isDragging = false;
-      let dragSourceSquare = null;
-      let dragSourceColor = null;
-      
-      // Monitor draggable piece to detect when drag starts/ends
-      const dragObserver = new MutationObserver((mutations) => {
-        const draggablePiece = document.querySelector('.cm-chessboard-draggable-piece');
-        
-        if (draggablePiece && !isDragging) {
-          // Drag has started
-          isDragging = true;
-          
-          // Find which square was the source
-          const boardState = game.getFEN().split(' ')[0];
-          // Get currently clicked square from most recent moveInputStarted event
-          if (lastEventSquare) {
-            dragSourceSquare = lastEventSquare;
-            const pieceAtSquare = getPieceAtSquare(boardState, lastEventSquare);
-            if (pieceAtSquare) {
-              dragSourceColor = pieceAtSquare === pieceAtSquare.toUpperCase() ? 'w' : 'b';
-            }
-          }
-        } else if (!draggablePiece && isDragging) {
-          // Drag has ended
-          isDragging = false;
-          dragSourceSquare = null;
-          dragSourceColor = null;
-          
-          // Clean up any highlights
-          squares.forEach(sq => {
-            sq.classList.remove('self-capture-highlight');
-          });
-        }
-      });
-      
-      // Start observing DOM for the draggable piece
-      dragObserver.observe(document.body, { 
-        childList: true, 
-        subtree: true 
-      });
-      
-      // Add mouseover/mouseout event handlers to highlight during drag
-      squares.forEach(square => {
-        square.addEventListener('mouseover', () => {
-          if (isDragging && dragSourceSquare) {
-            const targetSquare = square.getAttribute('data-square');
-            
-            // Don't highlight the source square
-            if (targetSquare === dragSourceSquare) return;
-            
-            const position = game.getFEN().split(' ')[0];
-            const targetPiece = getPieceAtSquare(position, targetSquare);
-            
-            // If there's a piece and it's the same color as the dragged piece
-            if (targetPiece) {
-              const targetColor = targetPiece === targetPiece.toUpperCase() ? 'w' : 'b';
-              if (targetColor === dragSourceColor) {
-                square.classList.add('self-capture-highlight');
-              }
-            }
-          }
-        });
-        
-        square.addEventListener('mouseout', () => {
-          square.classList.remove('self-capture-highlight');
-        });
-      });
-    }
-  }, 200); // Check every 200ms
-});
-
-// Track the last square clicked to help with drag detection
-let lastEventSquare = null;
-let lastTouchSquare = null;
-let isTouchDragging = false;
-
-// Helper function for the input handler to track moves
-const originalInputHandler = inputHandler;
-function inputHandler(event) {
-  console.log("DEBUG - Received event type:", event.type, "Square:", event.square, "Selected:", selectedPiece);
-  
-  // Track the square for our touch events handler
-  if (event.type === INPUT_EVENT_TYPE.moveInputStarted) {
-    lastEventSquare = event.square;
+function drawOverlayItem(item) {
+  let node;
+  if (item.kind === "arrow") {
+    const a = boardCell(item.from);
+    const b = boardCell(item.to);
+    const x1 = a.col * 12.5 + 6.25;
+    const y1 = a.row * 12.5 + 6.25;
+    const dx = b.col * 12.5 + 6.25 - x1;
+    const dy = b.row * 12.5 + 6.25 - y1;
+    node = el("div", { class: "arrow " + item.style });
+    node.style.left = x1 + "%";
+    node.style.top = y1 + "%";
+    node.style.width = Math.max(Math.sqrt(dx * dx + dy * dy) - 2.5, 2) + "%";
+    node.style.transform = `rotate(${(Math.atan2(dy, dx) * 180) / Math.PI}deg)`;
+  } else {
+    const cell = boardCell(item.square);
+    node = item.kind === "ghost"
+      ? el("div", { class: "ghost" }, el("img", { src: pieceImage(item.piece), alt: "" }))
+      : el("div", { class: "mark " + item.style });
+    node.style.left = cell.col * 12.5 + "%";
+    node.style.top = cell.row * 12.5 + "%";
   }
-  
-  event.chessboard.removeMarkers(MARKER_TYPE.dot);
-  if (event.type === INPUT_EVENT_TYPE.moveInputStarted) {
-    // Play click sound when a piece is clicked
-    playSound('click');
-    
-    // If we already have a piece selected
-    if (selectedPiece) {
-      // Check if this is a valid destination
-      const moves = game.getMovesAtSquare(selectedPiece);
-      if (moves.includes(event.square)) {
-        // This is a valid move destination
-        const result = game.move(selectedPiece, event.square);
-        if (result) {
-          selectedPiece = null;
-          event.chessboard.disableMoveInput();
-          
-          // Check if this was a self-capture (indicated by 'x' in move notation)
-          if (result.includes('x')) {
-            // Create a visual flash effect on the square
-            createCaptureFlash(event.square);
-          }
-          
-          event.chessboard.state.moveInputProcess.then(() => {
-            event.chessboard.setPosition(game.getFEN(), true).then(() => {
-              // Determine what sound to play based on the move
-              const status = game.gameStatus();
-              if (status.check) {
-                playSound('check');
-              } else if (result.includes('x')) {
-                playSound('capture');
-              } else if (result.includes('O-O')) {
-                playSound('castle');
-              } else {
-                playSound('move');
-              }
-              
-              event.chessboard.enableMoveInput(inputHandler);
-              setTimeout(() => {
-                const aiMoveResult = game.makeAIMove();
-                board.setPosition(game.getFEN(), true);
-                
-                // Play sound for AI move
-                const newStatus = game.gameStatus();
-                if (newStatus.check) {
-                  playSound('check');
-                } else if (aiMoveResult && aiMoveResult.includes('x')) {
-                  playSound('capture');
-                } else if (aiMoveResult && aiMoveResult.includes('O-O')) {
-                  playSound('castle');
-                } else {
-                  playSound('move');
-                }
-                
-                setTimeout(() => updateStatus(), 300);
-              }, 500);
-            });
-          });
-        }
-        return false;
-      }
-    }
-    
-    // No piece selected or invalid destination - try to select a new piece
-    // Get the piece at the square
-    const position = game.getFEN().split(' ')[0];
-    const piece = getPieceAtSquare(position, event.square);
-    
-    // Check if the piece belongs to the current player (white vs black)
-    const isWhiteTurn = game.getFEN().split(' ')[1] === 'w';
-    
-    // Check if clicked on a piece of the current player's color
-    if (piece) {
-      const isWhitePiece = piece.toUpperCase() === piece;
-      if (isWhiteTurn === isWhitePiece) {
-        // Always allow selecting a piece of the current player, even if it can't move
-        console.log("Selecting piece at", event.square);
-        selectedPiece = event.square;
-        
-        // Show possible moves (if any)
-        const moves = game.getMovesAtSquare(event.square);
-        for (const move of moves) {
-          event.chessboard.addMarker(MARKER_TYPE.dot, move);
-        }
-        
-        // Always return true to allow piece selection even if there are no moves
-        return true;
-      }
-    }
-    
-    selectedPiece = null;
+  item.node = node;
+  overlay.append(node);
+}
+
+function addOverlay(item) {
+  overlayItems.push(item);
+  drawOverlayItem(item);
+  return item;
+}
+const addArrow = (group, style, from, to) => addOverlay({ group, kind: "arrow", style, from, to });
+const addGhost = (group, piece, square) => addOverlay({ group, kind: "ghost", piece, square });
+
+function clearOverlay(group) {
+  overlayItems = overlayItems.filter((item) => {
+    if (group && item.group !== group) return true;
+    item.node.remove();
     return false;
-  } else if (event.type === INPUT_EVENT_TYPE.moveInputCanceled) {
-    // Handle deselection when move is canceled
-    console.log("Deselecting piece due to move cancel");
-    selectedPiece = null;
-    event.chessboard.removeMarkers(MARKER_TYPE.dot);
-    return false;
-  } else if (event.type === INPUT_EVENT_TYPE.validateMoveInput) {
-    const result = game.move(event.squareFrom, event.squareTo);
-    selectedPiece = null;
-    if (result) {
-      event.chessboard.disableMoveInput();
-      
-      // Check if this was a self-capture (indicated by 'x' in move notation)
-      if (result.includes('x')) {
-        // Create a visual flash effect on the square
-        createCaptureFlash(event.squareTo);
-      }
-      
-      event.chessboard.state.moveInputProcess.then(() => {
-        event.chessboard.setPosition(game.getFEN(), true).then(() => {
-          // Determine what sound to play based on the move
-          const status = game.gameStatus();
-          if (status.check) {
-            playSound('check');
-          } else if (result.includes('x')) {
-            playSound('capture');
-          } else if (result.includes('O-O')) {
-            playSound('castle');
-          } else {
-            playSound('move');
-          }
-          
-          event.chessboard.enableMoveInput(inputHandler);
-          setTimeout(() => {
-            const aiMoveResult = game.makeAIMove();
-            board.setPosition(game.getFEN(), true);
-            
-            // Play sound for AI move
-            const newStatus = game.gameStatus();
-            if (newStatus.check) {
-              playSound('check');
-            } else if (aiMoveResult && aiMoveResult.includes('x')) {
-              playSound('capture');
-            } else if (aiMoveResult && aiMoveResult.includes('O-O')) {
-              playSound('castle');
-            } else {
-              playSound('move');
-            }
-            
-            setTimeout(() => updateStatus(), 300);
-          }, 500);
-        });
-      });
-    }
-    return result;
+  });
+}
+
+function redrawOverlay() {
+  for (const item of overlayItems) {
+    item.node.remove();
+    drawOverlayItem(item);
   }
 }
 
-// Helper function to extract piece at specific square from FEN
-function getPieceAtSquare(fenPosition, square) {
-  const file = square.charCodeAt(0) - 'a'.charCodeAt(0);
-  const rank = 8 - parseInt(square.charAt(1));
-  
-  const rows = fenPosition.split('/');
-  if (rank < 0 || rank >= rows.length) return null;
-  
-  const row = rows[rank];
-  
-  let col = 0;
-  for (let i = 0; i < row.length; i++) {
-    const char = row.charAt(i);
-    
-    if (isNaN(char)) {
-      // It's a piece
-      if (col === file) {
-        return char;
-      }
-      col++;
-    } else {
-      // It's a number - skip these many columns
-      col += parseInt(char);
-    }
-  }
-  
-  return null;
+function fadePiece(square, opacity) {
+  const piece = $("board").querySelector(`.pieces g[data-square="${square}"]`);
+  if (piece) piece.style.opacity = opacity;
+}
+function unfadePieces() {
+  $("board").querySelectorAll(".pieces g[data-square]").forEach((piece) => (piece.style.opacity = ""));
 }
 
-updateStatus();
-
-// Track if we have a piece selected
-let selectedPiece = null;
-
-// Initialize the board with standard input handler
-board.enableMoveInput(inputHandler);
-
-// Add self-capture highlighting
-document.addEventListener('DOMContentLoaded', () => {
-  // Track last clicked square for drag source detection
-  let dragSourceSquare = null;
-  
-  // Event listener to capture the start of drag
-  const originalInputHandler = window.inputHandler;
-  window.inputHandler = function(event) {
-    if (event.type === INPUT_EVENT_TYPE.moveInputStarted) {
-      dragSourceSquare = event.square;
-    }
-    return inputHandler(event);
-  };
-  
-  // Helper function to get coordinates from either mouse or touch event
-  function getEventCoordinates(event) {
-    // Touch event
-    if (event.touches && event.touches.length) {
-      return {
-        clientX: event.touches[0].clientX,
-        clientY: event.touches[0].clientY
-      };
-    }
-    // Mouse event
-    return {
-      clientX: event.clientX,
-      clientY: event.clientY
-    };
-  }
-  
-  // Helper function to get a square from coordinates
-  function getSquareFromCoordinates(x, y) {
-    // First check if there's a square element at these coordinates
-    const element = document.elementFromPoint(x, y);
-    if (element && element.classList.contains('square')) {
-      return element.getAttribute('data-square');
-    }
-    return null;
-  }
-  
-  // Helper function to process pointer movement (both mouse and touch)
-  function handlePointerMove(e) {
-    // Only process if a piece is being dragged
-    if (!dragSourceSquare) return;
-    
-    // Get the draggable piece reference just once
-    const draggablePiece = document.querySelector('.cm-chessboard-draggable-piece');
-    if (!draggablePiece) return;
-    
-    // Get coordinates regardless of event type
-    const coords = getEventCoordinates(e);
-    
-    // For touch events, track that we're dragging
-    if (e.type === 'touchmove') {
-      isTouchDragging = true;
-    }
-    
-    // Use a more efficient approach to find the element under the cursor/finger
-    const elemBelow = elementFromPointWithDraggable(coords.clientX, coords.clientY, draggablePiece);
-    if (!elemBelow) return;
-    
-    // Check if we're over a board square and it's not the source square
-    if (!elemBelow.classList.contains('square')) {
-      // If not over a square, clear any previous highlights
-      document.querySelectorAll('.cm-chessboard .square.self-capture-highlight').forEach(sq => {
-        sq.classList.remove('self-capture-highlight');
-      });
-      return;
-    }
-    
-    const targetSquare = elemBelow.getAttribute('data-square');
-    if (!targetSquare || targetSquare === dragSourceSquare) {
-      // If over the source square, clear any previous highlights
-      document.querySelectorAll('.cm-chessboard .square.self-capture-highlight').forEach(sq => {
-        sq.classList.remove('self-capture-highlight');
-      });
-      return;
-    }
-    
-    // Always check for self-capture highlighting regardless of Peek mode
-    // Clear any previous self-capture highlights first
-    document.querySelectorAll('.cm-chessboard .square.self-capture-highlight').forEach(sq => {
-      sq.classList.remove('self-capture-highlight');
-    });
-    
-    // Get the current board position and check pieces
-    const position = game.getFEN().split(' ')[0];
-    const sourcePiece = getPieceAtSquare(position, dragSourceSquare);
-    const targetPiece = getPieceAtSquare(position, targetSquare);
-    
-    // If there's a piece at the target, check if it's the same color for self-capture
-    if (sourcePiece && targetPiece) {
-      const sourceIsWhite = sourcePiece === sourcePiece.toUpperCase();
-      const targetIsWhite = targetPiece === targetPiece.toUpperCase();
-      
-      if (sourceIsWhite === targetIsWhite) {
-        // Add highlight for potential self-capture - this is always shown whether peek is on or not
-        elemBelow.classList.add('self-capture-highlight');
-        
-        // Add a data attribute to mark this as a self-capture option
-        elemBelow.setAttribute('data-self-capture', 'true');
-      }
-    }
-    
-    // Only continue with Peek functionality if Peek mode is enabled
-    if (!peekModeEnabled) return;
-    
-    // Check if this could be a legal move
-    // First try getMovesAtSquare for efficiency
-    const moves = game.getMovesAtSquare(dragSourceSquare);
-    
-    // Direct move validation for check-blocking moves or other special cases
-    // that might not be captured by getMovesAtSquare
-    let isLegalMove = false;
-    
-    // If the move is in the list from getMovesAtSquare, it's definitely legal
-    if (moves && moves.includes(targetSquare)) {
-      isLegalMove = true;
-    } else {
-      // For moves not in the list, we'll do a more direct check
-      // This is especially important for moves that block check
-      
-      // Save current state
-      const currentFEN = game.getFEN();
-      
-      // Try to make the move directly and see if it's valid
-      // This is more reliable than just checking the list of moves
-      const moveResult = game.move(dragSourceSquare, targetSquare);
-      
-      // If the move was made successfully, it's legal
-      if (moveResult) {
-        isLegalMove = true;
-        console.log(`[PEEK] Move ${dragSourceSquare}-${targetSquare} validated directly as legal`);
-        
-        // Restore position
-        game.setFEN(currentFEN);
-      }
-    }
-    
-    // Skip peek calculations if not a legal move after all checks
-    if (!isLegalMove) return;
-    
-    // Only process if this is a different square than last time
-    if (targetSquare === lastHoveredSquare) return;
-    
-    // Ensure we completely clean up previous state before showing new one
-    clearPeekVisualizations();
-    resetChessPieceOpacity();
-    
-    // Update the last hovered square
-    lastHoveredSquare = targetSquare;
-    
-    // Use throttling to prevent too many calculations
-    const now = Date.now();
-    if (isPeekCalculating || (lastPeekCalculationTime && (now - lastPeekCalculationTime) <= PEEK_THROTTLE_DELAY)) {
-      // Even if we're throttling actual calculations, we can still check the cache
-      // This makes the UX feel more responsive
-      const cacheKey = `${dragSourceSquare}_${targetSquare}`;
-      if (peekResultCache.has(cacheKey)) {
-        // We can use the cached result without waiting
-        const cachedResult = peekResultCache.get(cacheKey);
-        showPeekResult(cachedResult);
-        return;
-      }
-      return; // Skip if not in cache and we're still throttling
-    }
-    
-    // Update the timestamp and set calculating flag
-    lastPeekCalculationTime = now;
-    isPeekCalculating = true;
-    
-    // Use requestAnimationFrame for better performance
-    requestAnimationFrame(() => {
-      simulateMoveAndShowResponse(dragSourceSquare, targetSquare);
-      isPeekCalculating = false;
-    });
-  }
-  
-  // Helper function to handle pointer release (both mouse and touch)
-  function handlePointerUp(e) {
-    // For touch events, check if we were dragging
-    if (e.type === 'touchend' && !isTouchDragging) {
-      // Not dragging, this was just a tap - don't clear highlighting yet
-      isTouchDragging = false;
-      return;
-    }
-    
-    // Reset touch tracking
-    isTouchDragging = false;
-    lastTouchSquare = null;
-    
-    // Clear drag source tracking
-    dragSourceSquare = null;
-    
-    // Always clear any self-capture highlights when dragging ends
-    document.querySelectorAll('.cm-chessboard .square.self-capture-highlight').forEach(sq => {
-      sq.classList.remove('self-capture-highlight');
-      sq.removeAttribute('data-self-capture');
-    });
-    
-    // Only clean up Peek-related stuff if Peek mode is enabled
-    if (peekModeEnabled) {
-      // Clear calculation state
-      isPeekCalculating = false;
-      lastPeekCalculationTime = null;
-      
-      // Remove any visualizations
-      clearPeekVisualizations();
-      
-      // Ensure all opacity effects are completely gone
-      resetChessPieceOpacity();
-      
-      // Reset peek state
-      currentPeekArrow = null;
-      
-      // Reset hover state
-      lastHoveredSquare = null;
-      
-      // Ensure all pieces are fully visible
-      document.querySelectorAll('.cm-chessboard .piece').forEach(piece => {
-        piece.style.opacity = '';
-      });
-    }
-  }
-  
-  // Create a special handler for compatibility with CM-Chessboard's touch events
-  function handleChessboardTouchEvents() {
-    // Find the chessboard's DOM container
-    const boardElement = document.querySelector('.cm-chessboard');
-    if (!boardElement) return;
-    
-    // Add a passive touchstart listener to capture the square before CM-Chessboard processes it
-    boardElement.addEventListener('touchstart', (e) => {
-      const touch = e.touches[0];
-      const element = document.elementFromPoint(touch.clientX, touch.clientY);
-      
-      if (element && element.classList.contains('square')) {
-        lastTouchSquare = element.getAttribute('data-square');
-        dragSourceSquare = lastTouchSquare;
-        
-        // Since this is passive, we can't prevent default, but we track that a touch started
-        isTouchDragging = false;
-      } else if (element && element.closest('.piece')) {
-        // If touching a piece, find its square
-        const pieceElement = element.closest('.piece');
-        const square = pieceElement.getAttribute('data-square');
-        if (square) {
-          lastTouchSquare = square;
-          dragSourceSquare = square;
-          isTouchDragging = false;
-        }
-      }
-    }, { passive: true });
-  }
-  
-  // Track the start of drag operations - mouse
-  document.addEventListener('mousedown', (e) => {
-    const target = e.target;
-    if (target && target.classList.contains('square')) {
-      dragSourceSquare = target.getAttribute('data-square');
-    } else if (target && target.closest('.square')) {
-      // The target might be a piece inside a square
-      const square = target.closest('.square');
-      dragSourceSquare = square.getAttribute('data-square');
-    }
-  });
-  
-  // Mouse move listener
-  document.addEventListener('mousemove', handlePointerMove);
-  
-  // Mouse up listener
-  document.addEventListener('mouseup', handlePointerUp);
-  
-  // Touch event support
-  document.addEventListener('touchstart', (e) => {
-    const touch = e.touches[0];
-    const target = document.elementFromPoint(touch.clientX, touch.clientY);
-    
-    if (target && target.classList.contains('square')) {
-      dragSourceSquare = target.getAttribute('data-square');
-      lastTouchSquare = dragSourceSquare;
-    } else if (target && target.closest('.square')) {
-      // The target might be a piece inside a square
-      const square = target.closest('.square');
-      dragSourceSquare = square.getAttribute('data-square');
-      lastTouchSquare = dragSourceSquare;
-    }
-  }, { passive: false });
-  
-  // Touch move listener with non-passive option to allow preventDefault
-  document.addEventListener('touchmove', (e) => {
-    // Prevent page scrolling when dragging pieces
-    if (dragSourceSquare) {
-      e.preventDefault();
-    }
-    handlePointerMove(e);
-  }, { passive: false });
-  
-  // Touch end listener
-  document.addEventListener('touchend', handlePointerUp);
-  
-  // Setup CM-Chessboard specific touch handlers
-  handleChessboardTouchEvents();
-  
-  // On window resize, clear any peek visualizations to avoid misaligned elements
-  window.addEventListener('resize', () => {
-    clearPeekVisualizations();
-    resetChessPieceOpacity();
-  });
-});
-
-// Helper function to find element below draggable piece without hiding it
-function elementFromPointWithDraggable(x, y, draggablePiece) {
-  // If no draggable piece is provided, just return the element at the point
-  if (!draggablePiece) {
-    return document.elementFromPoint(x, y);
-  }
-  
-  // Find all draggable elements to make them temporarily transparent to pointer events
-  const draggableElements = [
-    draggablePiece,
-    document.querySelector('.cm-chessboard-draggable-piece'),
-    document.querySelector('.cm-chessboard .dragging')
-  ].filter(el => el); // Filter out null/undefined elements
-  
-  // Save current styles to restore later
-  const originalStyles = draggableElements.map(el => ({
-    element: el,
-    pointerEvents: el.style.pointerEvents,
-    zIndex: el.style.zIndex
-  }));
-  
-  // Make draggable elements "transparent" to mouse/touch events
-  draggableElements.forEach(el => {
-    el.style.pointerEvents = 'none';
-  });
-  
-  // Get the element below
-  const element = document.elementFromPoint(x, y);
-  
-  // Restore original styles
-  originalStyles.forEach(item => {
-    item.element.style.pointerEvents = item.pointerEvents;
-    item.element.style.zIndex = item.zIndex;
-  });
-  
-  return element;
+// A short flash on the square where a piece was taken
+function flashCapture(square) {
+  const item = addOverlay({ group: "flash", kind: "mark", style: "mark-flash", square });
+  setTimeout(() => {
+    item.node.remove();
+    overlayItems = overlayItems.filter((other) => other !== item);
+  }, 650);
 }
 
-// Check board status
+// The square under a point of the screen, or null outside the board
+function squareAt(x, y) {
+  const rect = $("board").getBoundingClientRect();
+  if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return null;
+  let col = Math.floor(((x - rect.left) / rect.width) * 8);
+  let row = Math.floor(((y - rect.top) / rect.height) * 8);
+  if (board.getOrientation() === "b") {
+    col = 7 - col;
+    row = 7 - row;
+  }
+  return "abcdefgh"[col] + (8 - row);
+}
+
+/* ---------- status ---------- */
+
+function toast(text) {
+  const node = $("toast");
+  node.textContent = text;
+  node.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (node.hidden = true), 2600);
+}
+
 function updateStatus() {
-  if (game_over) return;
-
-  // update FEN
-  fen.value = game.getFEN();
-
+  fenInput.value = fenNow();
   const status = game.gameStatus();
+  const mover = status.sideToMove === "white" ? "w" : "b";
 
   if (status.over) {
     game_over = true;
+    aiVsAiRunning = false;
     board.disableMoveInput();
-    aiVsAiRunning = false; // Stop AI vs AI match if running
-    alert(status.over);
-    uiState.innerHTML = `${status.over}!`;
-    return false;
+    if (status.over.startsWith("Checkmate")) {
+      const winner = mover === "w" ? "b" : "w";
+      uiState.textContent = winner === humanSide ? "Checkmate. You win!" : `Checkmate. ${sideName(winner)} wins.`;
+    } else {
+      uiState.textContent = status.over.replace(/^Game (is a draw|drawn)/, "Draw");
+    }
+    sideLabel.textContent = "Game over";
+    renderCoach();
+    return;
+  }
+
+  if (aiVsAiRunning) {
+    uiState.textContent = `${sideName(mover)} to move`;
+    sideLabel.textContent = "Watching the computer";
+  } else if (aiThinking) {
+    uiState.textContent = "Thinking…";
   } else {
-    // update status
-    status.check
-      ? (uiState.innerHTML = "Check!")
-      : (uiState.innerHTML =
-          `${status.sideToMove[0].toUpperCase()}${status.sideToMove.slice(1)}` +
-          " to move");
+    humanSide = mover;
+    uiState.textContent = status.check ? "Check! Your move" : "Your move";
+    sideLabel.textContent = `You play ${status.sideToMove}`;
+  }
+  renderCoach();
+}
+
+/* ---------- moves ---------- */
+
+// Everything that hangs on the position on the board is dropped
+function positionChanged() {
+  positionToken++;
+  peek.cache.clear();
+  peek.hover = null;
+  clearOverlay("peek");
+  clearOverlay("coach");
+  setRedSquare(null);
+  unfadePieces();
+}
+
+let selectedPiece = null;
+let dragFrom = null;
+
+// Plays the player's move. Returns the engine's move text, or false.
+function humanMove(from, to) {
+  const fenBefore = fenNow();
+  const piece = pieceAt(from, fenBefore);
+  const peeked = peekOn ? peek.cache.get(from + to) : null;
+  const result = game.move(from, to);
+  if (!result) return false;
+
+  const promotes = piece && piece.toLowerCase() === "p" && (to[1] === "8" || to[1] === "1");
+  lastHuman = { fenBefore, uci: from + to + (promotes ? "q" : ""), plies };
+  plies++;
+  positionChanged();
+  setLastMove(from, to);
+  // The reply Peek showed is the reply that is played
+  forcedReply = peeked && peeked.best ? { fen: fenNow(), reply: peeked } : null;
+
+  board.disableMoveInput();
+  if (result.includes("x")) flashCapture(to);
+  // The board has moved the piece itself; this brings captures, castling and
+  // promotion in line. Not awaited: animations stop while the page is hidden.
+  board.state.moveInputProcess.then(() => {
+    board.setPosition(fenNow(), true);
+    playMoveSound(result);
+  });
+  if (!game.gameStatus().over) uiState.textContent = "Thinking…";
+  coachAfterHumanMove(lastHuman);
+  // The computer replies; aiTurn() enables the move input again
+  setTimeout(aiTurn, 500);
+  return result;
+}
+
+function inputHandler(event) {
+  board.removeMarkers(MARKER_TYPE.dot);
+
+  if (event.type === INPUT_EVENT_TYPE.moveInputStarted) {
+    playSound("click");
+    // A piece is already picked and this is one of its squares: play the move
+    if (selectedPiece && game.getMovesAtSquare(selectedPiece).includes(event.square)) {
+      const from = selectedPiece;
+      selectedPiece = null;
+      if (humanMove(from, event.square)) return false;
+    }
+    const piece = pieceAt(event.square);
+    if (piece && colorOf(piece) === sideToMove()) {
+      // A piece of the side to move can always be picked, even if it can't move
+      selectedPiece = event.square;
+      dragFrom = event.square;
+      for (const square of game.getMovesAtSquare(event.square)) board.addMarker(MARKER_TYPE.dot, square);
+      return true;
+    }
+    selectedPiece = null;
+    return false;
+  }
+
+  if (event.type === INPUT_EVENT_TYPE.moveInputCanceled) {
+    selectedPiece = null;
+    endDrag();
+    return false;
+  }
+
+  if (event.type === INPUT_EVENT_TYPE.validateMoveInput) {
+    selectedPiece = null;
+    endDrag();
+    return humanMove(event.squareFrom, event.squareTo);
   }
 }
 
-// event listeners
-reset.addEventListener("click", () => {
-  if (window.confirm("Are you sure you want to reset the board?")) {
-    game.reset();
-    game_over = false;
-    aiVsAiRunning = false; // Stop AI vs AI match if running
-    board.enableMoveInput(inputHandler);
-    board.setPosition(game.getFEN(), true);
-    updateStatus();
-  }
-});
+// A reply already worked out by Peek for the move just played
+let forcedReply = null;
 
-makeMove.addEventListener("click", () => {
-  setTimeout(() => {
-    const moveResult = game.makeAIMove();
-    board.setPosition(game.getFEN(), true);
-    
-    // Determine what sound to play based on the AI's move
-    const status = game.gameStatus();
-    if (status.check) {
-      playSound('check');
-    } else if (moveResult && moveResult.includes('x')) {
-      playSound('capture');
-    } else if (moveResult && moveResult.includes('O-O')) {
-      playSound('castle');
+// Chooses and plays a move for the side to move. Resolves to
+// { moveResult, uci, pv, score }, or to false if no move was made.
+async function playAiMove() {
+  if (game.gameStatus().over) return false;
+  const epoch = gameEpoch;
+  const fen = fenNow();
+  try {
+    let found;
+    if (forcedReply && forcedReply.fen === fen) {
+      found = forcedReply.reply;
+      await new Promise((resolve) => setTimeout(resolve, 350));
     } else {
-      playSound('move');
+      found = await strongEngine.search(fen, thinkingSeconds * 1000);
     }
-    
-    /* Commented out evaluation-based sound
-    const evaluation = -game.evaluatePosition(); // Negate because it's from human's perspective
-    playSoundFeedback(evaluation);
-    */
-    
-    board.enableMoveInput(inputHandler);
-  }, 500);
-  updateStatus();
-});
+    forcedReply = null;
+    if (epoch !== gameEpoch) return false;
+    // Promotions are always to a queen in game.move()
+    const best = found.best;
+    const moveResult = best && game.move(best.slice(0, 2), best.slice(2, 4));
+    if (moveResult) {
+      plies++;
+      return { moveResult, uci: best, pv: found.pv && found.pv.length ? found.pv : [best], score: found.score };
+    }
+  } catch (error) {
+    if (epoch !== gameEpoch) return false;
+  }
+  const moveResult = game.makeAIMove();
+  if (moveResult) plies++;
+  return moveResult ? { moveResult, uci: null, pv: null, score: null } : false;
+}
 
-flipBoard.addEventListener("click", () => {
-  board.setOrientation(board.getOrientation() === "w" ? "b" : "w", true);
-});
-
-copyFEN.addEventListener("click", () => {
-  const fen = game.getFEN();
-  navigator.clipboard
-    .writeText(fen)
-    .then(() => {
-      alert("FEN copied to clipboard");
-    })
-    .catch(() => {
-      alert("Oops, something went wrong.");
-    });
-});
-
-setFEN.addEventListener("click", () => {
-  const fenField = fen.value;
-  game.setFEN(fenField);
-  board.setPosition(fenField, true);
-  updateStatus();
-});
-
-thinkingTime.addEventListener("change", () => {
-  game.setThinkingTime(thinkingTime.value);
-});
-
-// AI vs AI match function
-function startAiVsAiMatch() {
-  if (game_over) return;
-  
-  aiVsAiRunning = true;
+// Lets the computer play the side to move, then updates board, sound and status
+async function aiTurn() {
+  if (aiThinking || game_over) return false;
+  aiThinking = true;
   board.disableMoveInput();
-  
-  // Make a move and schedule the next one
-  function makeAiMove() {
+  const epoch = gameEpoch;
+  const fenBefore = fenNow();
+  if (!game.gameStatus().over && !aiVsAiRunning) uiState.textContent = "Thinking…";
+  renderCoach();
+  const played = await playAiMove();
+  aiThinking = false;
+  if (epoch !== gameEpoch) {
+    // The position was replaced while thinking: nothing was played
+    if (!game_over && !aiVsAiRunning && !reviewing) board.enableMoveInput(inputHandler);
+    return false;
+  }
+  if (played) {
+    positionChanged();
+    if (played.uci) setLastMove(played.uci.slice(0, 2), played.uci.slice(2, 4));
+    else setLastMove(null);
+    if (played.moveResult.includes("x") && played.uci && !reviewing) flashCapture(played.uci.slice(2, 4));
+    // Not awaited: the animation does not finish while the page is in the background
+    if (!reviewing) board.setPosition(fenNow(), true);
+    playMoveSound(played.moveResult);
+    coachAfterReply(played.uci ? { fenBefore, pv: played.pv, score: played.score } : null);
+  }
+  if (!aiVsAiRunning && !reviewing) board.enableMoveInput(inputHandler);
+  setTimeout(updateStatus, 300);
+  return played ? played.moveResult : false;
+}
+
+function startNewGame() {
+  abandonAiSearch();
+  game.reset();
+  fullStart = 1;
+  startTurn = "w";
+  plies = 0;
+  game_over = false;
+  aiVsAiRunning = false;
+  lastHuman = null;
+  forcedReply = null;
+  leaveReview(true);
+  positionChanged();
+  setLastMove(null);
+  coachReset();
+  board.enableMoveInput(inputHandler);
+  board.setPosition(fenNow(), true);
+  updateStatus();
+  prepareCoach();
+}
+
+function loadPosition(fen) {
+  abandonAiSearch();
+  game.setFEN(fen);
+  const fields = fen.trim().split(/\s+/);
+  fullStart = Math.max(1, parseInt(fields[5], 10) || 1);
+  startTurn = fields[1] === "b" ? "b" : "w";
+  plies = 0;
+  game_over = false;
+  aiVsAiRunning = false;
+  lastHuman = null;
+  forcedReply = null;
+  leaveReview(true);
+  positionChanged();
+  setLastMove(null);
+  coachReset();
+  board.enableMoveInput(inputHandler);
+  board.setPosition(fenNow(), true);
+  updateStatus();
+  prepareCoach();
+}
+
+// Puts the position back to where it was before the player's last move
+function takeBack() {
+  if (!lastHuman) return;
+  const fen = lastHuman.fenBefore;
+  abandonAiSearch();
+  game.setFEN(fen);
+  plies = lastHuman.plies;
+  game_over = false;
+  aiVsAiRunning = false;
+  lastHuman = null;
+  forcedReply = null;
+  leaveReview(true);
+  positionChanged();
+  setLastMove(null);
+  coachReset();
+  coachUi.note = "Your move is back. Have another look.";
+  board.enableMoveInput(inputHandler);
+  board.setPosition(fenNow(), true);
+  updateStatus();
+  prepareCoach();
+}
+
+/* ---------- the computer plays both sides ---------- */
+
+function startAiVsAiMatch() {
+  if (game_over || aiVsAiRunning) return;
+  aiVsAiRunning = true;
+  leaveReview(true);
+  coachReset();
+  board.disableMoveInput();
+  updateStatus();
+
+  async function makeAiMove() {
     if (!aiVsAiRunning || game_over) {
-      if (!game_over) {
-        board.enableMoveInput(inputHandler);
-      }
+      if (!game_over) board.enableMoveInput(inputHandler);
       return;
     }
-    
-    const moveResult = game.makeAIMove();
-    board.setPosition(game.getFEN(), true);
-    
-    // Determine what sound to play based on the AI's move
-    const status = game.gameStatus();
-    if (status.check) {
-      playSound('check');
-    } else if (moveResult && moveResult.includes('x')) {
-      playSound('capture');
-    } else if (moveResult && moveResult.includes('O-O')) {
-      playSound('castle');
-    } else {
-      playSound('move');
-    }
-    
-    /* Commented out neutral sound for AI vs AI
-    sounds.neutral.play();
-    */
-    
+    await aiTurn();
     updateStatus();
-    
-    // Schedule next move with a delay
+    // The next move follows after a pause
     setTimeout(() => {
-      if (aiVsAiRunning && !game_over) {
-        makeAiMove();
-      } else if (!game_over) {
-        board.enableMoveInput(inputHandler);
-      }
-    }, 1000); // 1 second delay between moves
+      if (aiVsAiRunning && !game_over) makeAiMove();
+      else if (!game_over) board.enableMoveInput(inputHandler);
+    }, 1000);
   }
-  
-  // Start the AI vs AI match
   makeAiMove();
 }
 
-// Stop AI vs AI match
 function stopAiVsAiMatch() {
+  if (!aiVsAiRunning) return;
   aiVsAiRunning = false;
-  if (!game_over) {
-    board.enableMoveInput(inputHandler);
-  }
+  if (!game_over && !aiThinking) board.enableMoveInput(inputHandler);
+  updateStatus();
+  prepareCoach();
 }
 
-// Add event listeners for AI vs AI buttons
-aiVsAi.addEventListener("click", startAiVsAiMatch);
-stopAiVsAi.addEventListener("click", stopAiVsAiMatch);
+/* ---------- dragging: the red square and Peek ---------- */
 
-// Add sound toggle event listener
-soundToggle.addEventListener("change", () => {
-  soundEnabled = soundToggle.checked;
-});
+const PEEK_MS = 600;
+const peek = {
+  cache: new Map(), // "e2e4" -> { best, pv, score, fenAfter } for the position on the board
+  hover: null,
+  busy: false,
+  waiting: null,
+};
 
-// Add Peek button event listener
-peekButton.addEventListener("click", () => {
-  // When turning off Peek mode, clean up everything first
-  if (peekModeEnabled) {
-    // Fully clean up any peek visualizations
-    clearPeekVisualizations();
-    
-    // Reset all the state variables
-    isPeekCalculating = false;
-    lastPeekCalculationTime = null;
-    currentPeekArrow = null;
-    lastHoveredSquare = null;
-    
-    // Clear the cache to avoid stale results when re-enabling
-    peekResultCache.clear();
+function isLegalMove(from, to) {
+  if (game.getMovesAtSquare(from).includes(to)) return true;
+  // The list misses some legal moves (blocking a check, for one), so the move is tried
+  const saved = fenNow();
+  const ok = game.move(from, to);
+  if (ok) game.setFEN(saved);
+  return !!ok;
+}
+
+function endDrag() {
+  dragFrom = null;
+  peek.hover = null;
+  setRedSquare(null);
+  clearOverlay("peek");
+  unfadePieces();
+}
+
+function dragMoved(x, y) {
+  if (!dragFrom || !document.querySelector(".cm-chessboard-draggable-piece")) return;
+  const square = squareAt(x, y);
+  if (square === peek.hover) return;
+  peek.hover = square;
+  clearOverlay("peek");
+  unfadePieces();
+  setRedSquare(null);
+  if (!square || square === dragFrom) return;
+
+  // The red square: the piece under the one being dragged is your own
+  const source = pieceAt(dragFrom);
+  const target = pieceAt(square);
+  if (source && target && colorOf(source) === colorOf(target) && target.toLowerCase() !== "k") setRedSquare(square);
+
+  if (!peekOn || !source || !isLegalMove(dragFrom, square)) return;
+  addGhost("peek", source, square);
+  showPeekReply(dragFrom, square);
+}
+
+// Shows the computer's answer to the move from -> to, once it is known
+function showPeekReply(from, to) {
+  const key = from + to;
+  const known = peek.cache.get(key);
+  if (known) {
+    drawPeekReply(from, to, known);
+    return;
   }
-  
-  // Toggle the mode flag
-  peekModeEnabled = !peekModeEnabled;
-  
-  // Update button appearance
-  if (peekModeEnabled) {
-    peekButton.classList.add("peek-active");
-    peekButton.innerHTML = "👁️ Peek [ON]";
-    
-    // Show notification
-    const notification = document.createElement('div');
-    notification.style.cssText = 'position:fixed;top:10px;left:50%;transform:translateX(-50%);background-color:#007bff;color:white;padding:10px 20px;border-radius:5px;z-index:9999;box-shadow:0 2px 10px rgba(0,0,0,0.2);';
-    notification.textContent = 'Peek Mode Activated';
-    document.body.appendChild(notification);
-    
-    // Fade out notification
-    setTimeout(() => {
-      notification.style.opacity = '0';
-      notification.style.transition = 'opacity 1s ease';
-      setTimeout(() => {
-        if (notification.parentNode) {
-          notification.parentNode.removeChild(notification);
+  peek.waiting = { from, to, token: positionToken };
+  runPeek();
+}
+
+async function runPeek() {
+  if (peek.busy || !peek.waiting) return;
+  const { from, to, token } = peek.waiting;
+  peek.waiting = null;
+  peek.busy = true;
+  const key = from + to;
+  try {
+    const saved = fenNow();
+    let result = null;
+    if (game.move(from, to)) {
+      const fenAfter = fenNow();
+      const over = game.gameStatus().over;
+      if (strongEngine.failed && !over) {
+        // No strong engine: the built-in one answers, as it will in the game
+        const answered = game.makeAIMove();
+        result = { best: answered ? movedBetween(fenAfter, fenNow()) : null, pv: null, score: null, fenAfter };
+        game.setFEN(saved);
+      } else {
+        game.setFEN(saved);
+        if (over) result = { best: null, fenAfter };
+        else {
+          const found = await strongEngine.search(fenAfter, PEEK_MS);
+          result = { best: found.best, pv: found.pv, score: found.score, fenAfter };
         }
-      }, 1000);
-    }, 2000);
-  } else {
-    peekButton.classList.remove("peek-active");
-    peekButton.innerHTML = "👁️ Peek";
-  }
-  
-  console.log("Peek mode " + (peekModeEnabled ? "enabled" : "disabled"));
-});
-
-// Function to create a visual flash effect on a square when a capture occurs
-function createCaptureFlash(square) {
-  // Get the board container element
-  const boardContainer = document.querySelector('.board-container');
-  
-  // Get the board position and size
-  const boardRect = document.getElementById('board').getBoundingClientRect();
-  const boardSize = boardRect.width;
-  const squareSize = boardSize / 8;
-  
-  // Calculate the position for the flash effect
-  const file = square.charCodeAt(0) - 'a'.charCodeAt(0);
-  const rank = 8 - parseInt(square.charAt(1));
-  
-  // Create flash element
-  const flashElement = document.createElement('div');
-  flashElement.className = 'self-capture-flash';
-  flashElement.style.left = (file * squareSize) + 'px';
-  flashElement.style.top = (rank * squareSize) + 'px';
-  flashElement.style.width = squareSize + 'px';
-  flashElement.style.height = squareSize + 'px';
-  
-  // Add to board
-  boardContainer.appendChild(flashElement);
-  
-  // Apply the glow effect to the square in the chessboard
-  const svgSquares = document.querySelectorAll('.cm-chessboard .board .square');
-  svgSquares.forEach(squareElement => {
-    if (squareElement.getAttribute('data-square') === square) {
-      squareElement.style.animation = 'selfCaptureGlow 0.6s ease-out';
-      setTimeout(() => {
-        squareElement.style.animation = '';
-      }, 600);
+      }
     }
-  });
-  
-  // Remove the flash element after animation completes
-  setTimeout(() => {
-    boardContainer.removeChild(flashElement);
-  }, 600);
+    if (result && token === positionToken) {
+      peek.cache.set(key, result);
+      if (dragFrom === from && peek.hover === to) drawPeekReply(from, to, result);
+    }
+  } catch (error) {
+    /* the search was abandoned: nothing to show */
+  }
+  peek.busy = false;
+  runPeek();
 }
 
-// Share button functionality
-const shareButton = document.getElementById('shareButton');
-const downloadImageBtn = document.getElementById('downloadImage');
-const boardCanvas = document.getElementById('boardCanvas');
-let shareModal;
+function drawPeekReply(from, to, result) {
+  if (!result.best) return;
+  const step = applyMove(parseFen(result.fenAfter), result.best);
+  if (!step) return;
+  const m = step.move;
+  addGhost("peek", m.promotion ? (m.color === "w" ? "Q" : "q") : m.piece, m.to);
+  addArrow("peek", "arrow-peek", m.from, m.to);
+  fadePiece(m.from, 0.28);
+}
 
-// Initialize modal after DOM content is loaded
-document.addEventListener('DOMContentLoaded', () => {
-  // Check if Bootstrap is available
-  if (typeof bootstrap !== 'undefined') {
-    shareModal = new bootstrap.Modal(document.getElementById('shareModal'));
-    
-    // Setup event listeners
-    shareButton.addEventListener('click', () => {
-      // Generate the board image
-      renderBoardDirectly();
-      // Show the modal
-      shareModal.show();
-    });
-  } else {
-    console.error("Bootstrap JavaScript not loaded. Modal functionality won't work.");
-    
-    // Fallback for when Bootstrap JS is not available
-    shareButton.addEventListener('click', () => {
-      alert("Sorry, the share functionality requires Bootstrap JavaScript which isn't loaded properly. Please refresh the page or try again later.");
-    });
-  }
-  
-  // Download button event listener
-  downloadImageBtn.addEventListener('click', () => {
-    downloadBoardImage();
-  });
+// The move that leads from one position to the next, as "e7e5": used only
+// when the built-in engine answers, which does not say what it played
+function movedBetween(fenA, fenB) {
+  const a = parseFen(fenA);
+  const b = parseFen(fenB).squares;
+  const mover = a.turn;
+  const left = Object.keys(a.squares).filter((sq) => colorOf(a.squares[sq]) === mover && !b[sq]);
+  const arrived = Object.keys(b).filter((sq) => colorOf(b[sq]) === mover && a.squares[sq] !== b[sq]);
+  const kingFirst = (list, squares) => list.sort((x, y) => (squares[y].toLowerCase() === "k") - (squares[x].toLowerCase() === "k"))[0];
+  const from = kingFirst(left, a.squares);
+  const to = kingFirst(arrived, b);
+  return from && to ? from + to : null;
+}
+
+function pointOf(event) {
+  const touch = event.touches && event.touches[0];
+  return touch ? { x: touch.clientX, y: touch.clientY } : { x: event.clientX, y: event.clientY };
+}
+
+document.addEventListener("mousemove", (event) => dragMoved(event.clientX, event.clientY));
+document.addEventListener(
+  "touchmove",
+  (event) => {
+    if (!dragFrom || !document.querySelector(".cm-chessboard-draggable-piece")) return;
+    // The page must not scroll while a piece is carried
+    event.preventDefault();
+    const point = pointOf(event);
+    dragMoved(point.x, point.y);
+  },
+  { passive: false }
+);
+window.addEventListener("resize", () => {
+  clearOverlay("peek");
+  unfadePieces();
 });
 
-// Function to directly render the chess board to canvas without html2canvas
-function renderBoardDirectly() {
-  const canvas = boardCanvas;
-  const ctx = canvas.getContext('2d');
-  
-  // Get board container dimensions for responsive sizing
-  const boardRect = document.getElementById('board').getBoundingClientRect();
-  
-  // Set canvas dimensions with some padding for the title
-  const padding = 60; // Space for the title
-  canvas.width = boardRect.width;
-  canvas.height = boardRect.width + padding;
-  
-  // Fill the background
-  ctx.fillStyle = '#f5f5f5';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  
-  // Add the title
-  ctx.fillStyle = '#5d4037';
-  ctx.font = 'bold 24px "Playfair Display", serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('fairchess.com', canvas.width / 2, 35);
-  
-  // Board colors
-  const lightColor = '#f0d9b5';
-  const darkColor = '#b58863';
-  const borderColor = '#5d4037';
-  
-  // Get current game position
-  const position = game.getFEN().split(' ')[0];
-  const boardOrientation = board.getOrientation();
-  
-  // Draw the outer border
-  ctx.fillStyle = borderColor;
-  ctx.fillRect(0, padding, canvas.width, canvas.width);
-  
-  // Draw inner board (slightly smaller to create border effect)
-  const borderWidth = Math.max(4, canvas.width * 0.01);
-  const innerWidth = canvas.width - borderWidth * 2;
-  const squareSize = innerWidth / 8;
-  
-  // Parse FEN position
-  const rows = position.split('/');
-  
-  // For mapping pieces to image files
-  const pieceMap = {
-    'p': 'bP', 'n': 'bN', 'b': 'bB', 'r': 'bR', 'q': 'bQ', 'k': 'bK',
-    'P': 'wP', 'N': 'wN', 'B': 'wB', 'R': 'wR', 'Q': 'wQ', 'K': 'wK'
-  };
-  
-  // Draw the board squares and coordinates
+/* ---------- the coach ---------- */
+
+const coachUi = {
+  note: null, // a plain line from the coach
+  judging: false,
+  judgement: null, // what explainJudgement() returned for the player's last move
+  more: false, // an inaccuracy has been opened
+  praise: null,
+  reply: null, // the computer's last move: { fenBefore, pv, score, headline, selfCapture }
+  why: null,
+  best: null,
+  read: null,
+  busy: null, // "best" or "read" while the engine is asked
+};
+
+function coachReset() {
+  Object.assign(coachUi, { note: null, judging: false, judgement: null, more: false, praise: null, reply: null, why: null, best: null, read: null, busy: null });
+  renderCoach();
+}
+
+const coachAvailable = () => coachOn && !strongEngine.failed && !(coachEngine && coachEngine.failed);
+
+// Starts the coach's look at the position the player is about to move in
+function prepareCoach() {
+  if (!coachAvailable() || aiVsAiRunning || game_over) return;
+  getCoach().prepare(fenNow()).catch(() => {});
+}
+
+function coachAfterHumanMove(move) {
+  Object.assign(coachUi, { note: null, judgement: null, more: false, praise: null, reply: null, why: null, best: null, read: null, busy: null });
+  if (!coachAvailable() || aiVsAiRunning) {
+    renderCoach();
+    return;
+  }
+  coachUi.judging = true;
+  renderCoach();
+  const asked = move;
+  getCoach()
+    .judgeMove(move.fenBefore, move.uci)
+    .then((judgement) => {
+      if (lastHuman !== asked) return;
+      coachUi.judging = false;
+      const said = judgement && explainJudgement(judgement);
+      if (said && said.quiet) coachUi.praise = said.praise;
+      else if (said) coachUi.judgement = { ...said, fen: judgement.fen };
+      renderCoach();
+    })
+    .catch(() => {
+      if (lastHuman !== asked) return;
+      coachUi.judging = false;
+      renderCoach();
+    });
+}
+
+function coachAfterReply(reply) {
+  Object.assign(coachUi, { why: null, best: null, read: null, busy: null, note: null });
+  coachUi.reply = null;
+  if (reply && coachAvailable() && !aiVsAiRunning) {
+    const said = explainReply(reply.fenBefore, reply.pv, reply.score);
+    if (said) coachUi.reply = { ...reply, said };
+  }
+  renderCoach();
+  prepareCoach();
+}
+
+function toggleWhy() {
+  clearOverlay("coach");
+  if (coachUi.why) {
+    coachUi.why = null;
+  } else {
+    coachUi.why = coachUi.reply.said;
+    coachUi.best = null;
+    coachUi.read = null;
+    const arrow = coachUi.why.arrow;
+    if (arrow && !reviewing) addArrow("coach", "arrow-threat", arrow.from, arrow.to);
+  }
+  renderCoach();
+}
+
+function toggleBest() {
+  clearOverlay("coach");
+  setRedSquare(null);
+  if (coachUi.best) {
+    coachUi.best = null;
+    renderCoach();
+    return;
+  }
+  const token = positionToken;
+  coachUi.busy = "best";
+  coachUi.read = null;
+  coachUi.why = null;
+  renderCoach();
+  getCoach()
+    .bestMove(fenNow())
+    .then((best) => {
+      if (token !== positionToken) return;
+      coachUi.busy = null;
+      coachUi.best = best || { text: "There is no move to make here." };
+      if (best && !reviewing) {
+        addArrow("coach", "arrow-good", best.from, best.to);
+        if (best.selfCapture) setRedSquare(best.to);
+      }
+      renderCoach();
+    })
+    .catch(() => {
+      if (token !== positionToken) return;
+      coachUi.busy = null;
+      renderCoach();
+    });
+}
+
+function toggleRead() {
+  clearOverlay("coach");
+  setRedSquare(null);
+  if (coachUi.read) {
+    coachUi.read = null;
+    renderCoach();
+    return;
+  }
+  const token = positionToken;
+  coachUi.busy = "read";
+  coachUi.best = null;
+  coachUi.why = null;
+  renderCoach();
+  getCoach()
+    .read(fenNow())
+    .then((read) => {
+      if (token !== positionToken) return;
+      coachUi.busy = null;
+      coachUi.read = read;
+      if (!reviewing) for (const arrow of read.arrows) addArrow("coach", "arrow-threat", arrow.from, arrow.to);
+      renderCoach();
+    })
+    .catch(() => {
+      if (token !== positionToken) return;
+      coachUi.busy = null;
+      renderCoach();
+    });
+}
+
+// Shows the better move on the position before the player's move
+function enterReview() {
+  const said = coachUi.judgement;
+  if (!said || reviewing) return;
+  reviewing = true;
+  board.disableMoveInput();
+  clearOverlay("peek");
+  clearOverlay("coach");
+  unfadePieces();
+  board.removeMarkers(MARK.last);
+  board.setPosition(said.fen, false);
+  addArrow("review", "arrow-good", said.better.from, said.better.to);
+  setRedSquare(said.better.selfCapture ? said.better.to : null);
+  reviewBar.hidden = false;
+  renderCoach();
+}
+
+function leaveReview(silent) {
+  if (!reviewing) return;
+  reviewing = false;
+  clearOverlay("review");
+  setRedSquare(null);
+  reviewBar.hidden = true;
+  if (silent) return;
+  board.setPosition(fenNow(), false);
+  drawLastMove();
+  if (!game_over && !aiThinking && !aiVsAiRunning) board.enableMoveInput(inputHandler);
+  renderCoach();
+}
+
+const chip = (text, onclick, props = {}) => el("button", { type: "button", class: "chip", text, onclick, ...props });
+
+function judgementBlock(said) {
+  if (said.grade === "inaccuracy" && !coachUi.more) {
+    return el(
+      "div",
+      { class: "coach-block" },
+      el("p", { class: "coach-note", text: said.headline.replace(" is an inaccuracy.", " is a small inaccuracy.") }),
+      el("div", { class: "chips" }, chip("Tell me more", () => { coachUi.more = true; renderCoach(); }), chip("Take it back", takeBack))
+    );
+  }
+  const parts = [el("p", { class: "coach-headline", text: said.headline })];
+  if (said.idea) {
+    parts.push(el("div", { class: "coach-part" }, el("p", { class: "coach-label", text: "Your idea" }), el("p", { text: said.idea })));
+  }
+  parts.push(
+    el(
+      "div",
+      { class: "coach-part" },
+      el("p", { class: "coach-label", text: "The problem" }),
+      said.problem.map((text) => el("p", { text })),
+      said.line ? el("p", { class: "coach-line", text: "The line: " + said.line }) : null
+    )
+  );
+  if (reviewing) {
+    const better = said.better;
+    parts.push(
+      el(
+        "div",
+        { class: "coach-part" },
+        el("p", { class: "coach-title" }, el("span", { text: better.title }), better.selfCapture ? el("span", { class: "tag-self", text: "Self-capture" }) : null),
+        better.text.map((text) => el("p", { text })),
+        better.line ? el("p", { class: "coach-line", text: "The line: " + better.line }) : null
+      )
+    );
+  }
+  const habit = (reviewing && said.better.habit) || said.habit;
+  if (habit) parts.push(el("div", { class: "habit" }, el("p", {}, el("strong", { text: "Habit to build: " }), habit)));
+  parts.push(
+    el(
+      "div",
+      { class: "chips" },
+      reviewing ? chip("Hide the better move", () => leaveReview()) : chip("Show the better move", enterReview, { class: "chip primary" }),
+      chip("Take it back", takeBack)
+    )
+  );
+  return el("div", { class: "coach-block" }, parts);
+}
+
+function replyBlock(reply) {
+  const said = reply.said;
+  return el(
+    "div",
+    { class: "coach-block" },
+    el("p", { class: "coach-note" }, said.headline, said.selfCapture ? [" ", el("span", { class: "tag-self", text: "Self-capture" })] : null),
+    coachUi.why ? coachUi.why.sentences.map((text) => el("p", { text })) : null
+  );
+}
+
+function toolsBlock() {
+  const myTurn = !game_over && !aiThinking && !aiVsAiRunning && !reviewing;
+  const chips = [];
+  if (coachUi.reply) chips.push(chip("Why this move?", toggleWhy, { "aria-pressed": String(!!coachUi.why) }));
+  chips.push(chip("Best move", toggleBest, { "aria-pressed": String(!!coachUi.best), disabled: !myTurn }));
+  chips.push(chip("What should I think about?", toggleRead, { "aria-pressed": String(!!coachUi.read), disabled: !myTurn }));
+  const parts = [el("div", { class: "chips" }, chips)];
+  if (coachUi.busy) parts.push(el("p", { class: "coach-wait", text: "Let me look…" }));
+  if (coachUi.best) {
+    parts.push(el("p", { text: coachUi.best.text }));
+    if (coachUi.best.line) parts.push(el("p", { class: "coach-line", text: "The line: " + coachUi.best.line }));
+  }
+  if (coachUi.read) {
+    const read = coachUi.read;
+    parts.push(el("p", { class: "coach-title", text: read.verdict }));
+    parts.push(
+      el(
+        "ul",
+        { class: "coach-list" },
+        read.points.map((point) => el("li", {}, point.lead ? el("strong", { text: point.lead + " " }) : null, point.text))
+      )
+    );
+    if (read.checklist) {
+      parts.push(
+        el(
+          "ul",
+          { class: "checklist", "aria-label": "Opening checklist" },
+          read.checklist.map((item) =>
+            el("li", {}, el("span", { class: "check-box" + (item.done ? " done" : ""), "aria-hidden": "true", text: item.done ? "✓" : "" }), (item.done ? "Done: " : "To do: ") + item.text)
+          )
+        )
+      );
+    }
+  }
+  return el("div", { class: "coach-block" }, parts);
+}
+
+function renderCoach() {
+  coachCard.classList.toggle("off", !coachOn);
+  if (!coachOn) return;
+  coachBody.replaceChildren();
+  coachPill.hidden = true;
+
+  if (!coachAvailable()) {
+    coachBody.append(el("p", { class: "coach-note", text: "The coach could not start on this device. The game itself still works." }));
+    return;
+  }
+  if (aiVsAiRunning) {
+    coachBody.append(el("p", { class: "coach-note", text: "I'm watching this one too. I'll be back when you play." }));
+    return;
+  }
+
+  const said = coachUi.judgement;
+  if (said) {
+    coachPill.hidden = false;
+    coachPill.textContent = said.pill;
+    coachPill.className = "pill" + (said.grade === "inaccuracy" ? " light" : "");
+  } else if (coachUi.praise) {
+    coachPill.hidden = false;
+    coachPill.textContent = "Best move";
+    coachPill.className = "pill good";
+  }
+
+  if (coachUi.judging) coachBody.append(el("div", { class: "coach-block" }, el("p", { class: "coach-wait", text: "Looking at your move…" })));
+  else if (said) coachBody.append(judgementBlock(said));
+  else if (coachUi.praise) coachBody.append(el("div", { class: "coach-block" }, el("p", { class: "coach-note", text: coachUi.praise })));
+
+  if (coachUi.reply) coachBody.append(replyBlock(coachUi.reply));
+  else if (!said && !coachUi.judging && !coachUi.praise) {
+    const note = game_over ? "That's the game. Start a new one whenever you like." : coachUi.note || "I'll speak up when a move matters.";
+    coachBody.append(el("div", { class: "coach-block" }, el("p", { class: "coach-note", text: note })));
+  }
+
+  if (!game_over) coachBody.append(toolsBlock());
+}
+
+/* ---------- the menu and its controls ---------- */
+
+const menu = $("menu");
+$("menuOpen").addEventListener("click", () => {
+  fenInput.value = fenNow();
+  menu.showModal();
+});
+$("menuClose").addEventListener("click", () => menu.close());
+// A click on the dimmed page behind a dialog closes it
+for (const dialog of document.querySelectorAll("dialog")) {
+  dialog.addEventListener("click", (event) => {
+    if (event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    if (!inside) dialog.close();
+  });
+}
+
+function setSwitch(button, on) {
+  button.setAttribute("aria-checked", String(on));
+}
+
+function setSound(on) {
+  soundEnabled = on;
+  store.set("sound", on);
+  $("soundToggle").setAttribute("aria-pressed", String(on));
+  $("soundToggle").setAttribute("aria-label", on ? "Move sounds, on" : "Move sounds, off");
+  setSwitch($("soundSwitch"), on);
+}
+$("soundToggle").addEventListener("click", () => setSound(!soundEnabled));
+$("soundSwitch").addEventListener("click", () => setSound(!soundEnabled));
+
+function setMusic(on) {
+  if (on && !music.supported) {
+    toast("This browser can't play the music.");
+    on = false;
+  }
+  musicOn = on;
+  store.set("music", on);
+  if (on) music.start();
+  else music.stop();
+  $("musicToggle").setAttribute("aria-pressed", String(on));
+  $("musicToggle").setAttribute("aria-label", on ? "Calm background music, on" : "Calm background music, off");
+  setSwitch($("musicSwitch"), on);
+}
+$("musicToggle").addEventListener("click", () => setMusic(!musicOn));
+$("musicSwitch").addEventListener("click", () => setMusic(!musicOn));
+
+function setCoach(on) {
+  coachOn = on;
+  store.set("coach", on);
+  setSwitch($("coachToggle"), on);
+  if (!on) {
+    leaveReview();
+    clearOverlay("coach");
+    setRedSquare(null);
+  }
+  renderCoach();
+  if (on) prepareCoach();
+}
+$("coachToggle").addEventListener("click", () => setCoach(!coachOn));
+
+function setPeek(on) {
+  peekOn = on;
+  setSwitch(peekButton, on);
+  peek.cache.clear();
+  clearOverlay("peek");
+  unfadePieces();
+  toast(on ? "Peek is on. Hold a piece over a square to see the reply." : "Peek is off.");
+}
+peekButton.addEventListener("click", () => setPeek(!peekOn));
+
+function setThinkingTime(seconds) {
+  thinkingSeconds = seconds;
+  store.set("think", seconds);
+  game.setThinkingTime(seconds);
+  for (const button of $("thinkingTime").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.seconds) === seconds));
+  }
+}
+$("thinkingTime").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-seconds]");
+  if (button) setThinkingTime(Number(button.dataset.seconds));
+});
+
+$("aiVsAi").addEventListener("click", () => {
+  menu.close();
+  startAiVsAiMatch();
+});
+$("stopAiVsAi").addEventListener("click", () => {
+  stopAiVsAiMatch();
+  menu.close();
+});
+
+$("copyFEN").addEventListener("click", () => {
+  navigator.clipboard
+    .writeText(fenNow())
+    .then(() => toast("Position code copied."))
+    .catch(() => toast("Copying did not work. Select the code and copy it by hand."));
+});
+
+$("setFEN").addEventListener("click", () => {
+  const wanted = fenInput.value.trim();
+  if (!/^([pnbrqkPNBRQK1-8]+\/){7}[pnbrqkPNBRQK1-8]+(\s|$)/.test(wanted)) {
+    toast("That is not a position code.");
+    return;
+  }
+  loadPosition(wanted);
+  menu.close();
+});
+
+/* ---------- main buttons ---------- */
+
+function ask(question, yes) {
+  const dialog = $("confirmDialog");
+  $("confirmText").textContent = question;
+  $("confirmYes").textContent = yes;
+  return new Promise((resolve) => {
+    const done = (answer) => () => {
+      dialog.close();
+      resolve(answer);
+    };
+    $("confirmYes").onclick = done(true);
+    $("confirmNo").onclick = done(false);
+    dialog.oncancel = () => resolve(false);
+    dialog.showModal();
+  });
+}
+
+$("reset").addEventListener("click", async () => {
+  const untouched = !lastHuman && fenNow().startsWith("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w");
+  if (untouched || game_over || (await ask("Start a new game? This one will be lost.", "New game"))) startNewGame();
+});
+
+$("makeMove").addEventListener("click", () => {
+  if (reviewing) leaveReview();
+  coachUi.judgement = null;
+  coachUi.praise = null;
+  lastHuman = null;
+  aiTurn();
+});
+
+$("flipBoard").addEventListener("click", () => {
+  board.setOrientation(board.getOrientation() === "w" ? "b" : "w", true);
+  redrawOverlay();
+});
+
+$("reviewBack").addEventListener("click", () => leaveReview());
+
+/* ---------- picture of the board ---------- */
+
+const shareDialog = $("shareModal");
+const boardCanvas = $("boardCanvas");
+let pieceImages = null;
+
+function loadPieceImages() {
+  if (!pieceImages) {
+    pieceImages = Promise.all(
+      [..."PNBRQKpnbrqk"].map(
+        (piece) =>
+          new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve([piece, img]);
+            img.onerror = reject;
+            img.src = pieceImage(piece);
+          })
+      )
+    ).then((pairs) => Object.fromEntries(pairs));
+  }
+  return pieceImages;
+}
+
+async function renderBoardImage() {
+  const size = 800;
+  const top = 96;
+  const edge = 10;
+  const cell = (size - edge * 2) / 8;
+  boardCanvas.width = size;
+  boardCanvas.height = size + top;
+  const ctx = boardCanvas.getContext("2d");
+  const flipped = board.getOrientation() === "b";
+
+  ctx.fillStyle = "#FBF4E4";
+  ctx.fillRect(0, 0, size, size + top);
+  ctx.fillStyle = "#232838";
+  ctx.font = '600 40px "Fredoka", "Trebuchet MS", sans-serif';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("fairchess.com", size / 2, top / 2);
+
+  ctx.fillRect(0, top, size, size);
   for (let row = 0; row < 8; row++) {
     for (let col = 0; col < 8; col++) {
-      // Adjust for board orientation
-      const displayRow = boardOrientation === 'w' ? 7 - row : row;
-      const displayCol = boardOrientation === 'w' ? col : 7 - col;
-      
-      const isLight = (displayRow + displayCol) % 2 === 0;
-      ctx.fillStyle = isLight ? lightColor : darkColor;
-      
-      const x = displayCol * squareSize + borderWidth;
-      const y = displayRow * squareSize + padding + borderWidth;
-      
-      // Draw square
-      ctx.fillRect(x, y, squareSize, squareSize);
-      
-      // Draw coordinates
-      if (displayRow === 7) {
-        // Files (a-h)
-        ctx.fillStyle = isLight ? darkColor : lightColor;
-        ctx.font = `${squareSize * 0.2}px Arial`;
-        ctx.textAlign = 'left';
-        const file = boardOrientation === 'w' ? 
-          String.fromCharCode(97 + displayCol) : 
-          String.fromCharCode(97 + (7 - displayCol));
-        ctx.fillText(file, x + 2, y + squareSize - 2);
-      }
-      
-      if (displayCol === 0) {
-        // Ranks (1-8)
-        ctx.fillStyle = isLight ? darkColor : lightColor;
-        ctx.font = `${squareSize * 0.2}px Arial`;
-        ctx.textAlign = 'left';
-        const rank = boardOrientation === 'w' ? 
-          String(8 - displayRow) : 
-          String(displayRow + 1);
-        ctx.fillText(rank, x + 2, y + squareSize * 0.2 + 2);
-      }
+      ctx.fillStyle = (row + col) % 2 === 0 ? "#F4EBD0" : "#A9D3A2";
+      ctx.fillRect(edge + col * cell, top + edge + row * cell, cell, cell);
     }
   }
-  
-  // Preload all piece images
-  const pieceImages = {};
-  const imagePromises = [];
-  
-  for (const pieceChar in pieceMap) {
-    const imageName = pieceMap[pieceChar];
-    imagePromises.push(new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        pieceImages[pieceChar] = img;
-        resolve();
-      };
-      img.onerror = () => {
-        console.error(`Failed to load image for ${imageName}`);
-        reject();
-      };
-      img.src = `img/chesspieces/wikipedia/${imageName}.png`;
-    }));
+  ctx.font = `700 ${cell * 0.18}px "Nunito", sans-serif`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "#47663F";
+  for (let i = 0; i < 8; i++) {
+    ctx.fillText(flipped ? String(i + 1) : String(8 - i), edge + 4, top + edge + i * cell + cell * 0.22);
+    ctx.fillText("abcdefgh"[flipped ? 7 - i : i], edge + i * cell + cell * 0.82, top + edge + 8 * cell - 5);
   }
 
-  // Show loading message
-  ctx.fillStyle = '#333333';
-  ctx.font = '12px Arial';
-  ctx.textAlign = 'center';
-  ctx.fillText('Loading pieces...', canvas.width / 2, padding - 10);
-  
-  // Wait for all images to load, then draw the pieces
-  Promise.all(imagePromises).then(() => {
-    // Clear the loading message
-    ctx.fillStyle = '#f5f5f5';
-    ctx.fillRect(0, padding - 20, canvas.width, 20);
-    
-    // Redraw the title
-    ctx.fillStyle = '#5d4037';
-    ctx.font = 'bold 24px "Playfair Display", serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('fairchess.com', canvas.width / 2, 35);
-    
-    // Now draw the pieces using the loaded images
-    for (let row = 0; row < 8; row++) {
-      let col = 0;
-      const fenRow = rows[row];
-      
-      for (let i = 0; i < fenRow.length; i++) {
-        const char = fenRow.charAt(i);
-        
-        if (isNaN(char)) {
-          // It's a piece - draw the image
-          // Adjust for board orientation
-          const displayRow = boardOrientation === 'w' ? row : 7 - row;
-          const displayCol = boardOrientation === 'w' ? col : 7 - col;
-          
-          const x = displayCol * squareSize + borderWidth;
-          const y = displayRow * squareSize + padding + borderWidth;
-          
-          // Draw the piece image
-          const img = pieceImages[char];
-          if (img) {
-            const padding = squareSize * 0.1; // 10% padding
-            ctx.drawImage(img, 
-              x + padding, 
-              y + padding, 
-              squareSize - 2*padding, 
-              squareSize - 2*padding
-            );
-          }
-          
-          col++;
-        } else {
-          // It's a number - skip these many columns
-          col += parseInt(char);
-        }
-      }
-    }
-  }).catch(error => {
-    console.error("Error loading piece images:", error);
-    // Draw simple piece representations as fallback
-    drawSimplePieces(ctx, rows, squareSize, borderWidth, padding, boardOrientation);
-  });
-}
-
-// Fallback function to draw simple pieces if images fail to load
-function drawSimplePieces(ctx, rows, squareSize, borderWidth, padding, boardOrientation) {
-  for (let row = 0; row < 8; row++) {
-    let col = 0;
-    const fenRow = rows[row];
-    
-    for (let i = 0; i < fenRow.length; i++) {
-      const char = fenRow.charAt(i);
-      
-      if (isNaN(char)) {
-        // It's a piece
-        // Adjust for board orientation
-        const displayRow = boardOrientation === 'w' ? row : 7 - row;
-        const displayCol = boardOrientation === 'w' ? col : 7 - col;
-        
-        const x = displayCol * squareSize + borderWidth;
-        const y = displayRow * squareSize + padding + borderWidth;
-        
-        // Draw piece representation as a circle with letter
-        const pieceColor = char === char.toUpperCase() ? '#fff' : '#000';
-        const pieceBorder = char === char.toUpperCase() ? '#000' : '#fff';
-        const pieceType = char.toLowerCase();
-        
-        ctx.fillStyle = pieceColor;
-        ctx.strokeStyle = pieceBorder;
-        ctx.lineWidth = 1.5;
-        
-        // Draw circle with letter for the piece
-        ctx.beginPath();
-        ctx.arc(x + squareSize/2, y + squareSize/2, squareSize * 0.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        
-        // Draw piece letter
-        ctx.fillStyle = pieceBorder;
-        ctx.font = `bold ${squareSize * 0.4}px Arial`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(pieceType.toUpperCase(), x + squareSize/2, y + squareSize/2);
-        
-        col++;
-      } else {
-        // It's a number - skip these many columns
-        col += parseInt(char);
-      }
+  let images = null;
+  try {
+    images = await loadPieceImages();
+  } catch (error) {
+    images = null;
+  }
+  const squares = parseFen(fenNow()).squares;
+  for (const [square, piece] of Object.entries(squares)) {
+    const file = square.charCodeAt(0) - 97;
+    const row = 8 - Number(square[1]);
+    const x = edge + (flipped ? 7 - file : file) * cell;
+    const y = top + edge + (flipped ? 7 - row : row) * cell;
+    if (images) ctx.drawImage(images[piece], x + cell * 0.03, y + cell * 0.03, cell * 0.94, cell * 0.94);
+    else {
+      // The piece pictures could not be loaded: a letter stands in
+      ctx.fillStyle = colorOf(piece) === "w" ? "#FFFDF5" : "#232838";
+      ctx.beginPath();
+      ctx.arc(x + cell / 2, y + cell / 2, cell * 0.36, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = colorOf(piece) === "w" ? "#232838" : "#FFFDF5";
+      ctx.font = `700 ${cell * 0.4}px sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(piece.toUpperCase(), x + cell / 2, y + cell / 2);
     }
   }
 }
 
-// Function to download the board image
-function downloadBoardImage() {
-  // Create a temporary link element
-  const link = document.createElement('a');
-  
-  // Set the download attributes
-  link.download = `fairchess-${new Date().toISOString().split('T')[0]}.png`;
-  
-  // Convert canvas content to data URL
-  link.href = boardCanvas.toDataURL('image/png');
-  
-  // Append to the document, click it, and remove it
+$("shareButton").addEventListener("click", async () => {
+  menu.close();
+  await renderBoardImage();
+  shareDialog.showModal();
+});
+$("shareClose").addEventListener("click", () => shareDialog.close());
+$("downloadImage").addEventListener("click", () => {
+  const link = el("a", { download: `fairchess-${new Date().toISOString().split("T")[0]}.png`, href: boardCanvas.toDataURL("image/png") });
   document.body.appendChild(link);
   link.click();
-  document.body.removeChild(link);
-}
+  link.remove();
+});
 
-// Function to detect actual piece movement between two board positions
-function detectActualMove(beforeFEN, afterFEN) {
-  // Split the FENs and get only the piece positions
-  const beforePosition = beforeFEN.split(' ')[0];
-  const afterPosition = afterFEN.split(' ')[0];
-  
-  // If the positions are the same, no move was made
-  if (beforePosition === afterPosition) {
-    return null;
-  }
-  
-  // Convert FEN rows to a 2D board representation
-  const beforeBoard = fenToBoard(beforePosition);
-  const afterBoard = fenToBoard(afterPosition);
-  
-  // Find differences - where pieces disappeared and appeared
-  let fromSquare = null;
-  let toSquare = null;
-  
-  // Check each square on the board
-  for (let row = 0; row < 8; row++) {
-    for (let col = 0; col < 8; col++) {
-      // Convert to algebraic notation (a1, h8, etc.)
-      const square = String.fromCharCode('a'.charCodeAt(0) + col) + (8 - row);
-      
-      // If a piece disappeared from this square
-      if (beforeBoard[row][col] && (!afterBoard[row][col] || beforeBoard[row][col] !== afterBoard[row][col])) {
-        // This could be the 'from' square
-        if (!fromSquare || !toSquare) { // Prioritize first difference found
-          fromSquare = square;
-        }
-      }
-      
-      // If a piece appeared on this square or changed
-      if ((!beforeBoard[row][col] && afterBoard[row][col]) || 
-          (beforeBoard[row][col] && afterBoard[row][col] && beforeBoard[row][col] !== afterBoard[row][col])) {
-        // This could be the 'to' square
-        toSquare = square;
-      }
-    }
-  }
-  
-  if (fromSquare && toSquare) {
-    return {
-      from: fromSquare,
-      to: toSquare,
-      // The piece that moved
-      piece: beforeBoard[8 - parseInt(fromSquare.charAt(1))][fromSquare.charCodeAt(0) - 'a'.charCodeAt(0)]
-    };
-  }
-  
-  return null;
-}
+/* ---------- the three-step guide ---------- */
 
-// Convert FEN position string to a 2D board representation
-function fenToBoard(fenPosition) {
-  const rows = fenPosition.split('/');
-  const board = Array(8).fill().map(() => Array(8).fill(null));
-  
-  for (let row = 0; row < 8; row++) {
-    let col = 0;
-    for (let i = 0; i < rows[row].length; i++) {
-      const char = rows[row].charAt(i);
-      
-      if (isNaN(char)) {
-        // It's a piece
-        board[row][col] = char;
-        col++;
-      } else {
-        // It's a number - skip these many columns
-        col += parseInt(char);
-      }
-    }
-  }
-  
-  return board;
-}
-
-// Function to simulate a move and show the AI's response
-function simulateMoveAndShowResponse(fromSquare, toSquare) {
-  // Create a cache key
-  const cacheKey = `${fromSquare}_${toSquare}`;
-  
-  // Check if we have this result cached
-  if (peekResultCache.has(cacheKey)) {
-    // Use cached result
-    const cachedResult = peekResultCache.get(cacheKey);
-    
-    // Clear any existing visualizations
-    clearPeekVisualizations();
-    
-    // Show the cached result
-    showPeekResult(cachedResult);
-    return;
-  }
-  
-  // Save the current game state
-  const currentFEN = game.getFEN();
-  
-  // Clear any existing visualizations
-  clearPeekVisualizations();
-  
-  // Reset opacity of all pieces to ensure we don't have leftover transparency
-  resetChessPieceOpacity();
-  
-  // Store the current peek state
-  currentPeekArrow = { 
-    playerFrom: fromSquare, 
-    playerTo: toSquare 
+// A small picture of a board: pieces from a position code, with marks
+function renderMiniBoard(root, placement, marks = {}) {
+  root.replaceChildren();
+  const at = (node, square) => {
+    node.style.left = (square.charCodeAt(0) - 97) * 12.5 + "%";
+    node.style.top = (8 - Number(square[1])) * 12.5 + "%";
+    return node;
   };
-  
-  // Get the piece at the source square
-  const position = game.getFEN().split(' ')[0];
-  const sourcePiece = getPieceAtSquare(position, fromSquare);
-  
-  if (sourcePiece) {
-    // Update the peek state with the source piece
-    currentPeekArrow.playerPiece = sourcePiece;
-    
-    // Show a ghost of the player's piece at the destination
-    showGhostPiece(sourcePiece, toSquare, 'player');
-    
-    // Create an object to store the results for caching
-    const peekResult = {
-      playerFrom: fromSquare,
-      playerTo: toSquare,
-      playerPiece: sourcePiece,
-    };
-    
-    // Try to make the move
-    const moveResult = game.move(fromSquare, toSquare);
-    
-    if (moveResult) {
-      // Log the position after player's move
-      const afterPlayerMoveFEN = game.getFEN();
-      
-      // Add a DOM element to capture console logs
-      const logCapture = document.createElement('div');
-      logCapture.id = 'peek-log-capture';
-      logCapture.style.display = 'none';
-      document.body.appendChild(logCapture);
-      
-      // Capture console.log output temporarily
-      const originalConsoleLog = console.log;
-      console.log = function() {
-        // Call the original console.log
-        originalConsoleLog.apply(console, arguments);
-        
-        // Capture the log message
-        const logMessage = Array.from(arguments).join(' ');
-        const logEntry = document.createElement('div');
-        logEntry.textContent = logMessage;
-        logCapture.appendChild(logEntry);
-      };
-      
-      // If move is valid, calculate AI's response
-      const aiMoveResult = game.makeAIMove();
-      
-      // Restore original console.log
-      console.log = originalConsoleLog;
-      
-      // Extract engine logs and look for "Best:" moves
-      const engineLogs = Array.from(logCapture.children)
-        .map(node => node.textContent)
-        .filter(text => text.includes('Best:'));
-      
-      // Remove the log capture element
-      document.body.removeChild(logCapture);
-      
-      // Get the position after AI's move
-      const afterAIMoveFEN = game.getFEN();
-      
-      if (aiMoveResult) {
-        // First try to extract the move directly from engine log using regex
-        let capturedBestMove = false;
-        let aiFromSquare, aiToSquare;
-        let isCapture = false;
-        
-        // Try to find the deepest search with a Best move
-        if (engineLogs.length > 0) {
-          console.log(`[PEEK] Found ${engineLogs.length} engine logs with Best move`);
-          
-          // Sort by depth (D:4 is deeper than D:1)
-          engineLogs.sort((a, b) => {
-            const depthA = parseInt(a.match(/D:(\d+)/)?.[1] || "0");
-            const depthB = parseInt(b.match(/D:(\d+)/)?.[1] || "0");
-            return depthB - depthA; // Sort by descending depth
-          });
-          
-          // Get the deepest search result
-          const deepestLog = engineLogs[0];
-          console.log(`[PEEK] Using deepest engine log: ${deepestLog}`);
-          
-          // Extract the best move using regex
-          const bestMoveMatch = deepestLog.match(/Best:([a-h][1-8][a-h][1-8])/);
-          if (bestMoveMatch && bestMoveMatch.length > 1) {
-            const bestMove = bestMoveMatch[1];
-            aiFromSquare = bestMove.substring(0, 2);
-            aiToSquare = bestMove.substring(2, 4);
-            console.log(`[PEEK] Extracted AI move from engine logs: ${aiFromSquare} to ${aiToSquare}`);
-            
-            // Check if this is a capture by seeing if there's a piece at the destination
-            const targetPiece = getPieceAtSquare(afterPlayerMoveFEN, aiToSquare);
-            if (targetPiece) {
-              isCapture = true;
-              console.log(`[PEEK] Detected that AI move is a capture - target square ${aiToSquare} has piece ${targetPiece}`);
-            }
-            
-            capturedBestMove = true;
-          }
-        }
-        
-        // Fallback to traditional move detection if we couldn't parse the Best move
-        if (!capturedBestMove) {
-          console.log("[PEEK] Falling back to move detection from board differences");
-          
-          // Use our detection function to find the actual squares that changed
-          const actualMove = detectActualMove(afterPlayerMoveFEN, afterAIMoveFEN);
-          
-          // Restore the original position
-          game.setFEN(currentFEN);
-          
-          if (actualMove) {
-            aiFromSquare = actualMove.from;
-            aiToSquare = actualMove.to;
-            
-            // Check if this was a capture by looking for a piece at the destination in the previous position
-            const targetPiece = getPieceAtSquare(afterPlayerMoveFEN, aiToSquare);
-            if (targetPiece) {
-              isCapture = true;
-              console.log(`[PEEK] Detected capture from board differences - target square ${aiToSquare} had piece ${targetPiece}`);
-            }
-          } else {
-            // Fallback method if detection fails
-            if (aiMoveResult === "O-O" || aiMoveResult === "O-O-O") {
-              // Handle castling
-              const side = afterPlayerMoveFEN.split(' ')[1]; // 'w' or 'b'
-              
-              if (side === 'w') {
-                aiFromSquare = 'e1';
-                aiToSquare = aiMoveResult === "O-O" ? 'g1' : 'c1';
-              } else {
-                aiFromSquare = 'e8';
-                aiToSquare = aiMoveResult === "O-O" ? 'g8' : 'c8';
-              }
-              
-              // Update the peek state and result object
-              currentPeekArrow.isCastling = true;
-              peekResult.isCastling = true;
-              
-              // Also handle rook movement for castling
-              const rookFromSquare = aiMoveResult === "O-O" ? 
-                (side === 'w' ? 'h1' : 'h8') : 
-                (side === 'w' ? 'a1' : 'a8');
-              const rookToSquare = aiMoveResult === "O-O" ? 
-                (side === 'w' ? 'f1' : 'f8') : 
-                (side === 'w' ? 'd1' : 'd8');
-              const rookPiece = side === 'w' ? 'R' : 'r';
-              
-              // Update the peek state and result object with rook info
-              currentPeekArrow.aiRookFrom = rookFromSquare;
-              currentPeekArrow.aiRookTo = rookToSquare;
-              currentPeekArrow.aiRookPiece = rookPiece;
-              
-              peekResult.aiRookFrom = rookFromSquare;
-              peekResult.aiRookTo = rookToSquare;
-              peekResult.aiRookPiece = rookPiece;
-            } else {
-              // Handle normal moves and captures
-              const movePattern = /([a-h][1-8])([-x])([a-h][1-8])/;
-              const match = aiMoveResult.match(movePattern);
-              
-              if (match && match.length === 4) {
-                aiFromSquare = match[1];
-                aiToSquare = match[3];
-                
-                // Check if this is a capture
-                isCapture = match[2] === 'x';
-              }
-            }
-          }
-        }
-        
-        // Save capture state
-        currentPeekArrow.isCapture = isCapture;
-        peekResult.isCapture = isCapture;
-        
-        // Restore the original position
-        game.setFEN(currentFEN);
-        
-        // Get the AI piece at the source square
-        if (aiFromSquare && aiToSquare) {
-          const aiPiece = getPieceAtSquare(position, aiFromSquare);
-          
-          if (aiPiece) {
-            // Update the peek state with AI move information
-            currentPeekArrow.aiFrom = aiFromSquare;
-            currentPeekArrow.aiTo = aiToSquare;
-            currentPeekArrow.aiPiece = aiPiece;
-            
-            // Add to the result object for caching
-            peekResult.aiFrom = aiFromSquare;
-            peekResult.aiTo = aiToSquare;
-            peekResult.aiPiece = aiPiece;
-            
-            // Show a ghost of the AI's piece at its destination
-            showGhostPiece(aiPiece, aiToSquare, 'ai');
-            
-            // If this is castling, also show the rook move
-            if (currentPeekArrow.isCastling && currentPeekArrow.aiRookPiece) {
-              showGhostPiece(currentPeekArrow.aiRookPiece, currentPeekArrow.aiRookTo, 'ai-secondary');
-            }
-          }
-        }
-        
-        // Cache the result
-        if (peekResultCache.size >= MAX_CACHE_SIZE) {
-          // Remove the oldest entry if cache is full
-          const firstKey = peekResultCache.keys().next().value;
-          peekResultCache.delete(firstKey);
-        }
-        peekResultCache.set(cacheKey, peekResult);
-      } else {
-        // Restore the original position
-        game.setFEN(currentFEN);
-        
-        // Cache the player-only move
-        peekResultCache.set(cacheKey, peekResult);
-      }
-    } else {
-      // Invalid move, clear any visualizations
-      clearPeekVisualizations();
-    }
+  for (const square of marks.last || []) root.append(at(el("div", { class: "mark mark-last" }), square));
+  for (const square of marks.red || []) root.append(at(el("div", { class: "mark mark-red" }), square));
+  const squares = parseFen(placement).squares;
+  for (const [square, piece] of Object.entries(squares)) {
+    const faded = (marks.fade || []).includes(square);
+    root.append(at(el("div", { class: "piece" + (faded ? " faded" : "") }, el("img", { src: pieceImage(piece), alt: "" })), square));
+  }
+  for (const [square, piece] of Object.entries(marks.ghosts || {})) {
+    root.append(at(el("div", { class: "ghost" }, el("img", { src: pieceImage(piece), alt: "" })), square));
+  }
+  if (marks.arrow) {
+    const { from, to } = marks.arrow;
+    const x1 = (from.charCodeAt(0) - 97) * 12.5 + 6.25;
+    const y1 = (8 - Number(from[1])) * 12.5 + 6.25;
+    const dx = (to.charCodeAt(0) - 97) * 12.5 + 6.25 - x1;
+    const dy = (8 - Number(to[1])) * 12.5 + 6.25 - y1;
+    const arrow = el("div", { class: "arrow arrow-peek" });
+    arrow.style.left = x1 + "%";
+    arrow.style.top = y1 + "%";
+    arrow.style.width = Math.max(Math.sqrt(dx * dx + dy * dy) - 2.5, 2) + "%";
+    arrow.style.transform = `rotate(${(Math.atan2(dy, dx) * 180) / Math.PI}deg)`;
+    root.append(arrow);
+  }
+  if (marks.held) {
+    const held = at(el("div", { class: "piece held" }, el("img", { src: pieceImage(marks.held.piece), alt: "" })), marks.held.square);
+    held.style.left = `calc(${held.style.left} - 1%)`;
+    held.style.top = `calc(${held.style.top} - 3.4%)`;
+    root.append(held);
   }
 }
 
-// Helper function to show peek results from cache
-function showPeekResult(result) {
-  console.log(`[PEEK] Showing peek result from cache:`, JSON.stringify(result));
-  
-  // First, ensure ALL previous transparency effects are completely cleared
-  // Not just removing ghost pieces, but also resetting ALL piece opacity
-  document.querySelectorAll('.cm-chessboard .piece[style*="opacity"]').forEach(piece => {
-    piece.style.opacity = '';
-  });
-  // Clear any peek source classes
-  document.querySelectorAll('.peek-source-square').forEach(sq => {
-    sq.classList.remove('peek-source-square');
-  });
-  
-  // Set current peek arrow state
-  currentPeekArrow = result;
-  
-  // Show player ghost piece
-  if (result.playerPiece && result.playerTo) {
-    showGhostPiece(result.playerPiece, result.playerTo, 'player');
-  }
-  
-  // Show AI ghost piece if available
-  if (result.aiPiece && result.aiTo) {
-    showGhostPiece(result.aiPiece, result.aiTo, 'ai');
-  }
-  
-  // Show rook for castling if needed
-  if (result.aiRookPiece && result.aiRookTo) {
-    showGhostPiece(result.aiRookPiece, result.aiRookTo, 'ai-secondary');
-  }
-}
-
-// Function to show a ghost piece at a specific square
-function showGhostPiece(piece, square, type = 'player') {
-  // Check if this move is a capture by the AI
-  const isCapture = type === 'ai' && currentPeekArrow?.isCapture === true;
-  console.log(`[PEEK] Showing ghost piece: ${piece} at ${square}, type: ${type}, is${isCapture ? '' : ' not'} a capture`);
-  console.log(`[PEEK] Current peek data:`, JSON.stringify(currentPeekArrow));
-  
-  // Find the target square
-  const targetSquare = document.querySelector(`.cm-chessboard .board .square[data-square="${square}"]`);
-  if (!targetSquare) {
-    console.log(`[PEEK] Target square element not found: ${square}`);
-    return;
-  }
-  
-  // Get the board size and calculate the piece size
-  const boardEl = document.getElementById('board');
-  const boardRect = boardEl.getBoundingClientRect();
-  const boardSize = boardRect.width;
-  const squareSize = boardSize / 8;
-  
-  // Check if there's already a ghost piece for this square and type
-  const existingGhost = document.querySelector(`.peek-ghost-piece.peek-${type}[data-square="${square}"]`);
-  if (existingGhost) {
-    console.log(`[PEEK] Ghost piece already exists for ${square}, type ${type}`);
-    // If we already have a ghost piece for this square, just return
-    return;
-  }
-  
-  // Clear any existing source piece transparency
-  // This ensures we only have transparency on the squares directly related to the current ghost piece
-  document.querySelectorAll('.peek-source-square').forEach(square => {
-    // Only remove if not related to current peek arrow
-    const squareCoord = square.getAttribute('data-square');
-    if ((type === 'player' && currentPeekArrow?.playerFrom !== squareCoord) ||
-        (type === 'ai' && currentPeekArrow?.aiFrom !== squareCoord) ||
-        (type === 'ai-secondary' && currentPeekArrow?.aiRookFrom !== squareCoord)) {
-      square.classList.remove('peek-source-square');
-      square.querySelectorAll('[style*="opacity"]').forEach(el => {
-        el.style.opacity = '';
-      });
-    }
-  });
-  
-  // Create a ghost piece element
-  const ghostPiece = document.createElement('div');
-  ghostPiece.className = `peek-ghost-piece peek-${type}`;
-  ghostPiece.setAttribute('data-piece', piece);
-  ghostPiece.setAttribute('data-square', square);
-  
-  // Determine the class for the specific piece
-  const pieceClass = piece.toUpperCase() === piece ? 'w' : 'b';
-  const pieceType = piece.toLowerCase();
-  
-  // Prepare all styles in a batch to reduce reflows
-  const styles = {
-    position: 'absolute',
-    width: `${squareSize}px`,
-    height: `${squareSize}px`,
-    opacity: type === 'player' ? '0.9' : '0.85',
-    zIndex: '100',
-    pointerEvents: 'none',
-    borderRadius: '50%'
-  };
-  
-  // Different border colors for player vs AI ghosts
-  const borderColor = type === 'player' ? '#3498db' : '#e74c3c';
-  const glowColor = type === 'player' ? 'rgba(52, 152, 219, 0.6)' : 'rgba(231, 76, 60, 0.6)';
-  
-  // Add border and shadow
-  styles.border = `2px solid ${borderColor}`;
-  styles.boxShadow = `0 0 10px ${glowColor}`;
-  
-  // Calculate the position of the square
-  const squareRect = targetSquare.getBoundingClientRect();
-  const left = squareRect.left - boardRect.left;
-  const top = squareRect.top - boardRect.top;
-  styles.left = `${left}px`;
-  styles.top = `${top}px`;
-  
-  // Apply all styles at once to reduce reflows
-  Object.assign(ghostPiece.style, styles);
-  
-  // Create a direct piece element
-  const pieceSVG = document.createElement('div');
-  pieceSVG.className = 'ghost-piece-svg';
-  pieceSVG.style.cssText = 'width:100%;height:100%;';
-  
-  // Create the piece image
-  const pieceImg = document.createElement('img');
-  pieceImg.style.cssText = 'width:100%;height:100%;position:absolute;top:0;left:0;';
-  
-  // Set the image source
-  const pieceName = `${pieceClass}${pieceType.toUpperCase()}`;
-  pieceImg.src = `img/chesspieces/wikipedia/${pieceName}.png`;
-  
-  // Add fallback for image load errors
-  pieceImg.onerror = () => {
-    pieceSVG.style.backgroundImage = `url('assets/images/chessboard-sprite-staunty.svg')`;
-    pieceSVG.style.backgroundSize = '400%';
-    
-    // Set background position based on piece type
-    const positions = {
-      'wp': '0 0', 'wn': '-100% 0', 'wb': '-200% 0', 'wr': '-300% 0',
-      'wq': '0 -100%', 'wk': '-100% -100%', 'bp': '-200% -100%', 'bn': '-300% -100%',
-      'bb': '0 -200%', 'br': '-100% -200%', 'bq': '-200% -200%', 'bk': '-300% -200%'
-    };
-    pieceSVG.style.backgroundPosition = positions[`${pieceClass}${pieceType}`] || '0 0';
-  };
-  
-  // Build the DOM structure
-  pieceSVG.appendChild(pieceImg);
-  ghostPiece.appendChild(pieceSVG);
-  
-  // Find the board container and add the ghost piece
-  const boardContainer = boardEl.closest('.board-container');
-  if (boardContainer) {
-    boardContainer.appendChild(ghostPiece);
-    
-    // Handle piece transparency (optimize by organizing by piece type)
-    let sourceSquare;
-    
-    if (type === 'player' && currentPeekArrow?.playerFrom) {
-      sourceSquare = currentPeekArrow.playerFrom;
-      console.log(`[PEEK] Using player source square: ${sourceSquare}`);
-    } else if (type === 'ai' && currentPeekArrow?.aiFrom) {
-      sourceSquare = currentPeekArrow.aiFrom;
-      const moveType = isCapture ? "capture" : "move";
-      console.log(`[PEEK] Using AI source square: ${sourceSquare}, moveType: ${moveType}`);
-    } else if (type === 'ai-secondary' && currentPeekArrow?.aiRookFrom) {
-      sourceSquare = currentPeekArrow.aiRookFrom;
-      console.log(`[PEEK] Using AI rook source square: ${sourceSquare}`);
-    }
-    
-    if (sourceSquare) {
-      fadeSourcePiece(sourceSquare);
-    } else {
-      console.log(`[PEEK] No source square found for ${type} ghost piece`);
-    }
-  }
-}
-
-// Split out the piece fading to a separate function for better performance
-function fadeSourcePiece(sourceSquare) {
-  console.log(`[PEEK] Attempting to fade source piece at ${sourceSquare}`);
-  
-  const squareEl = document.querySelector(`.cm-chessboard .board .square[data-square="${sourceSquare}"]`);
-  if (!squareEl) {
-    console.log(`[PEEK] Square element not found for ${sourceSquare}`);
-    return;
-  }
-  
-  // Mark the square with a class for easier selection and cleanup
-  squareEl.classList.add('peek-source-square');
-  
-  // 1. First try using the class-based approach as it's most efficient
-  // CSS will handle the opacity through the class
-  
-  // 2. As a fallback, also find direct piece elements and set opacity
-  const pieceLayers = squareEl.querySelectorAll('.piece, .draggable-source');
-  if (pieceLayers.length > 0) {
-    console.log(`[PEEK] Found ${pieceLayers.length} direct piece layers to fade for ${sourceSquare}`);
-    pieceLayers.forEach(pieceLayer => {
-      pieceLayer.style.opacity = '0.3';
-      console.log(`[PEEK] Applied opacity 0.3 to piece layer: ${pieceLayer.className}`);
-    });
-    return; // If we found and updated pieces, we're done
-  }
-  
-  console.log(`[PEEK] No direct piece layers found, using fallback approach for ${sourceSquare}`);
-  
-  // 3. If still not successful, try the most specific approach
-  setChessPieceOpacity(sourceSquare, 0.3);
-}
-
-// Helper function to directly set opacity on SVG pieces in the chessboard
-function setChessPieceOpacity(square, opacity) {
-  console.log(`[PEEK] Setting piece opacity for square ${square} to ${opacity}`);
-  
-  // First, try the direct SVG use element approach (which is what CM-Chessboard uses)
-  const pieceElements = document.querySelectorAll(`.cm-chessboard .board .square[data-square="${square}"] use, 
-                                                   .cm-chessboard .board .square[data-square="${square}"] .piece,
-                                                   .cm-chessboard .piece[data-square="${square}"]`);
-  
-  if (pieceElements.length > 0) {
-    console.log(`[PEEK] Found ${pieceElements.length} direct piece elements`);
-    pieceElements.forEach((element, index) => {
-      // For SVG elements, we need to modify the style attribute
-      if (element instanceof SVGElement) {
-        // If it's an SVG element, we can use the style.opacity
-        element.style.opacity = opacity;
-        console.log(`[PEEK] Set opacity on SVG element #${index}: ${element.tagName}`);
-        
-        // For 'use' elements in SVG, also try setting attributes directly
-        if (element.tagName.toLowerCase() === 'use') {
-          element.setAttribute('opacity', opacity);
-          console.log(`[PEEK] Also set opacity attribute on SVG use element #${index}`);
-        }
-      } else {
-        // For regular HTML elements
-        element.style.opacity = opacity;
-        console.log(`[PEEK] Set opacity on HTML element #${index}: ${element.tagName}${element.className ? ' class=' + element.className : ''}`);
-      }
-    });
-  } else {
-    console.log(`[PEEK] No direct piece elements found, trying piece layer`);
-  }
-  
-  // Also try finding the piece via the piece layer in the chessboard
-  const pieceLayer = document.querySelector(`.cm-chessboard .pieces .piece[data-square="${square}"]`);
-  if (pieceLayer) {
-    pieceLayer.style.opacity = opacity;
-    console.log(`[PEEK] Found and set opacity on piece layer for ${square}`);
-    
-    // If it has child SVG elements, set their opacity too
-    const svgElements = pieceLayer.querySelectorAll('svg, use, g, path');
-    console.log(`[PEEK] Found ${svgElements.length} SVG child elements in piece layer`);
-    svgElements.forEach((svg, index) => {
-      if (svg instanceof SVGElement) {
-        svg.style.opacity = opacity;
-        svg.setAttribute('opacity', opacity);
-        console.log(`[PEEK] Set opacity on SVG child element #${index}: ${svg.tagName}`);
-      }
-    });
-  } else {
-    console.log(`[PEEK] No piece layer found for ${square}, trying data-square selector`);
-  }
-  
-  // One more approach - try finding any elements with the square attribute
-  const dataSquareElements = document.querySelectorAll(`[data-square="${square}"]`);
-  console.log(`[PEEK] Found ${dataSquareElements.length} elements with data-square="${square}"`);
-  
-  dataSquareElements.forEach((element, index) => {
-    // If it's a piece or contains a piece representation
-    if (element.classList.contains('piece') || 
-        element.querySelector('.piece') || 
-        element.closest('.pieces')) {
-      
-      element.style.opacity = opacity;
-      console.log(`[PEEK] Set opacity on data-square element #${index}: ${element.tagName}${element.className ? ' class=' + element.className : ''}`);
-      
-      // Set opacity on all children
-      const children = element.querySelectorAll('*');
-      console.log(`[PEEK] Found ${children.length} child elements to set opacity on`);
-      
-      children.forEach((child, childIndex) => {
-        // Skip ghost pieces
-        if (!child.closest('.peek-ghost-piece')) {
-          child.style.opacity = opacity;
-          
-          // For SVG elements
-          if (child instanceof SVGElement) {
-            child.setAttribute('opacity', opacity);
-            if (childIndex < 5) { // Only log first few to avoid console spam
-              console.log(`[PEEK] Set opacity on child SVG element #${childIndex}: ${child.tagName}`);
-            }
-          }
-        }
-      });
-    }
-  });
-}
-
-// Function to reset all chess piece opacity
-function resetChessPieceOpacity() {
-  // Reset all piece elements
-  document.querySelectorAll('.cm-chessboard .piece, .cm-chessboard use').forEach(piece => {
-    piece.style.opacity = '';
-    
-    // For SVG elements
-    if (piece instanceof SVGElement) {
-      piece.removeAttribute('opacity');
-    }
-  });
-  
-  // Also reset any elements that have inline opacity style
-  document.querySelectorAll('[style*="opacity"]').forEach(element => {
-    // Only target elements related to the chessboard
-    if (element.closest('.cm-chessboard') && 
-        !element.classList.contains('peek-ghost-piece')) {
-      // Extract the current style and remove opacity
-      let style = element.getAttribute('style') || '';
-      style = style.replace(/opacity\s*:\s*[^;]+(!important)?;?/g, '');
-      if (style.trim()) {
-        element.setAttribute('style', style);
-      } else {
-        element.removeAttribute('style');
-      }
-    }
-  });
-  
-  // Also directly reset all pieces by square
-  for (let row = 1; row <= 8; row++) {
-    for (let col = 0; col < 8; col++) {
-      const square = String.fromCharCode('a'.charCodeAt(0) + col) + row;
-      // Find all elements associated with this square
-      document.querySelectorAll(`[data-square="${square}"]`).forEach(element => {
-        element.style.opacity = '';
-        // Reset any children as well
-        element.querySelectorAll('*').forEach(child => {
-          child.style.opacity = '';
-          if (child instanceof SVGElement) {
-            child.removeAttribute('opacity');
-          }
-        });
-      });
-    }
-  }
-  
-  // Also reset by square class
-  document.querySelectorAll('.peek-source-square').forEach(square => {
-    square.classList.remove('peek-source-square');
-  });
-}
-
-// Function to clear all peek visualizations
-function clearPeekVisualizations() {
-  // Use specific selectors instead of general ones for better performance
-  
-  // 1. Remove ghost pieces - do this first as it's the most visible change
-  const ghostPieces = document.querySelectorAll('.peek-ghost-piece');
-  if (ghostPieces.length > 0) {
-    ghostPieces.forEach(ghost => {
-      if (ghost.parentNode) {
-        ghost.parentNode.removeChild(ghost);
-      }
-    });
-  }
-  
-  // 2. Clear arrows
-  if (arrows) {
-    arrows.removeArrows();
-  }
-  
-  // 3. Reset source square opacity with the helper function
-  // which handles both class-based and inline style approaches
-  document.querySelectorAll('.peek-source-square').forEach(square => {
-    square.classList.remove('peek-source-square');
-    
-    // Find pieces within this square and reset opacity
-    const pieces = square.querySelectorAll('.piece, [style*="opacity"]');
-    pieces.forEach(piece => {
-      piece.style.opacity = '';
-    });
-  });
-  
-  // 4. Reset all chess piece opacity using more targeted selectors
-  const pieceElements = document.querySelectorAll('.cm-chessboard .piece[style*="opacity"]');
-  if (pieceElements.length > 0) {
-    pieceElements.forEach(piece => {
-      piece.style.opacity = '';
-    });
-  }
-  
-  // 5. Clear peek highlights
-  clearPeekHighlights();
-  
-  // Reset state variables to ensure clean slate
-  currentPeekArrow = null;
-}
-
-// Function to clear peek square highlights
-function clearPeekHighlights() {
-  // Remove any peek-related highlights on squares
-  document.querySelectorAll('.cm-chessboard .square.peek-highlight').forEach(sq => {
-    sq.classList.remove('peek-highlight');
-  });
-  // Also remove any other peek-related classes we might have used
-  document.querySelectorAll('.cm-chessboard .square.peek-source').forEach(sq => {
-    sq.classList.remove('peek-source');
-  });
-  document.querySelectorAll('.cm-chessboard .square.peek-target').forEach(sq => {
-    sq.classList.remove('peek-target');
-  });
-}
-
-// Function to clear the peek cache when board position changes
-function clearPeekCache() {
-  // Clear the peek result cache when the board position changes
-  // This avoids stale results when the game state changes
-  peekResultCache.clear();
-  
-  // Also reset any ongoing peek state
-  isPeekCalculating = false;
-  lastPeekCalculationTime = null;
-  currentPeekArrow = null;
-  lastHoveredSquare = null;
-}
-
-// Add event listeners to clear cache when position changes
-makeMove.addEventListener("click", clearPeekCache);
-reset.addEventListener("click", clearPeekCache);
-
-// Clear cache when any move is made through the board interface
-const originalValidateMoveInput = window.inputHandler;
-window.inputHandler = function(event) {
-  if (event.type === INPUT_EVENT_TYPE.validateMoveInput) {
-    // Clear cache when a move is made on the board
-    clearPeekCache();
-  }
-  return originalValidateMoveInput(event);
+const eyeIcon = () => {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "32");
+  svg.setAttribute("height", "32");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "#2F6FD0");
+  svg.setAttribute("stroke-width", "2.3");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle>';
+  return svg;
 };
+
+const GUIDE = [
+  {
+    // White drags the rook from f1 onto its own pawn on f2
+    board: "r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1",
+    marks: { red: ["f2"], fade: ["f1"], held: { square: "f2", piece: "R" } },
+    text: () => [
+      el("h2", { id: "guideTitle", text: "You can capture your own pieces" }),
+      el("p", { text: "Everything else is normal chess. Drag a piece onto one of your own and it is captured. Only the king is safe." }),
+      el("div", { class: "with-swatch" }, el("span", { class: "swatch", "aria-hidden": "true" }), el("p", { text: "The square turns red, so you always know before you let go." })),
+    ],
+  },
+  {
+    // A back-rank check: the white king escapes by taking its own pawn
+    board: "6k1/5ppp/8/8/8/8/5PPP/4r1K1",
+    marks: { last: ["e8", "e1"], red: ["h2"], fade: ["g1"], held: { square: "h2", piece: "K" } },
+    text: () => [
+      el("h2", { id: "guideTitle", text: "Why would you?" }),
+      el("p", { text: "In normal chess this is checkmate. Here the king takes its own pawn and walks free." }),
+      el("p", { text: "Your own pieces are never truly in your way. Sometimes giving one up is the best move on the board." }),
+    ],
+  },
+  {
+    // Peek: the knight held over g5, and the reply h7 to h6
+    board: "r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1",
+    marks: { fade: ["f3", "h7"], ghosts: { g5: "N", h6: "p" }, arrow: { from: "h7", to: "h6" } },
+    text: () => [
+      el("h2", { id: "guideTitle" }, eyeIcon(), "Peek before you move"),
+      el("p", { text: "Turn Peek on and hold a piece over a square. You see your move and the reply the computer will play." }),
+      el("p", { text: "Nothing is played until you let go." }),
+    ],
+  },
+];
+
+const guide = $("guide");
+let guideStep = 0;
+
+function renderGuide() {
+  const step = GUIDE[guideStep];
+  $("guideCount").textContent = `Step ${guideStep + 1} of ${GUIDE.length}`;
+  renderMiniBoard($("guideBoard"), step.board, step.marks);
+  $("guideText").replaceChildren(...step.text());
+  [...$("guideDots").children].forEach((dot, i) => dot.classList.toggle("on", i === guideStep));
+  $("guideBack").hidden = guideStep === 0;
+  $("guideNext").textContent = guideStep === GUIDE.length - 1 ? "Start playing" : "Next";
+}
+
+function openGuide() {
+  guideStep = 0;
+  renderGuide();
+  if (menu.open) menu.close();
+  guide.showModal();
+}
+
+function closeGuide() {
+  store.set("guideSeen", true);
+  if (guide.open) guide.close();
+}
+
+$("guideNext").addEventListener("click", () => {
+  if (guideStep === GUIDE.length - 1) closeGuide();
+  else {
+    guideStep++;
+    renderGuide();
+  }
+});
+$("guideBack").addEventListener("click", () => {
+  guideStep = Math.max(0, guideStep - 1);
+  renderGuide();
+});
+$("guideSkip").addEventListener("click", closeGuide);
+guide.addEventListener("close", () => store.set("guideSeen", true));
+$("showGuide").addEventListener("click", openGuide);
+$("showGuideMenu").addEventListener("click", openGuide);
+
+/* ---------- start ---------- */
+
+setSound(soundEnabled);
+setSwitch($("coachToggle"), coachOn);
+setThinkingTime([1, 3, 5, 10].includes(thinkingSeconds) ? thinkingSeconds : 1);
+// Music can only start after a click, so a visit always begins in silence
+$("musicToggle").setAttribute("aria-label", "Calm background music, off");
+
+board.enableMoveInput(inputHandler);
+updateStatus();
+prepareCoach();
+if (!store.get("guideSeen", false)) openGuide();

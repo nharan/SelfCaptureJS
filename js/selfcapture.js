@@ -376,6 +376,11 @@ const engine = function () {
 
     if (GameBoard.enPas == SQUARES.NO_SQ) {
       fenStr += " -";
+    } else {
+      fenStr +=
+        " " +
+        FileChar[FilesBrd[GameBoard.enPas]] +
+        RankChar[RanksBrd[GameBoard.enPas]];
     }
 
     fenStr += " ";

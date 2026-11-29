@@ -1,0 +1,738 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index afad7f1..c119389 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -35,6 +35,16 @@
+ 
+ using namespace Stockfish;
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++
++/// Entry point for JavaScript: executes one UCI command line. The output
++/// goes to stdout as usual, a 'go' returns when the search has finished.
++extern "C" EMSCRIPTEN_KEEPALIVE void uci_command(const char* cmd) {
++  UCI::command(cmd);
++}
++#endif
++
+ int main(int argc, char* argv[]) {
+ 
+   std::cout << engine_info() << std::endl;
+@@ -53,6 +63,12 @@ int main(int argc, char* argv[]) {
+   Search::clear(); // After threads are up
+   Eval::NNUE::init();
+ 
++#ifdef SINGLE_THREADED
++  // Commands arrive one at a time through UCI::command(), so the engine has
++  // to stay initialized after main() returns.
++  return 0;
++#endif
++
+   UCI::loop(argc, argv);
+ 
+   Threads.set(0);
+diff --git a/src/material.cpp b/src/material.cpp
+index 31f631c..d95bc70 100644
+--- a/src/material.cpp
++++ b/src/material.cpp
+@@ -70,6 +70,14 @@ namespace {
+   Endgame<KPsK>   ScaleKPsK[]   = { Endgame<KPsK>(WHITE),   Endgame<KPsK>(BLACK) };
+   Endgame<KPKP>   ScaleKPKP[]   = { Endgame<KPKP>(WHITE),   Endgame<KPKP>(BLACK) };
+ 
++  // Number of pieces of a color that promote like pawns, whatever their type
++  int pawn_count(const Position& pos, Color c) {
++    int n = 0;
++    for (PieceSet ps = pos.promotion_pawn_types(c); ps;)
++        n += pos.count(c, pop_lsb(ps));
++    return n;
++  }
++
+   // Helper used to detect a given material distribution
+   bool is_KFsPsK(const Position& pos, Color us) {
+     return    (pos.promotion_piece_types(us) == piece_set(FERS))
+@@ -262,11 +270,13 @@ Entry* probe(const Position& pos) {
+       // Zero or just one pawn makes it difficult to win, even with a small material
+       // advantage. This catches some trivial draws like KK, KBK and KNK and gives a
+       // drawish scale factor for cases such as KRKBP and KmmKm (except for KBBKN).
+-      if (!pos.count<PAWN>(WHITE) && npm_w - npm_b <= BishopValueMg)
++      // Custom pawn types (see pawnTypes) can promote just as well as pawns,
++      // so they count as pawns here.
++      if (!pawn_count(pos, WHITE) && npm_w - npm_b <= BishopValueMg)
+           e->factor[WHITE] = uint8_t(npm_w <  RookValueMg && pos.count<ALL_PIECES>(WHITE) <= 2 ? SCALE_FACTOR_DRAW :
+                                       npm_b <= BishopValueMg && pos.count<ALL_PIECES>(WHITE) <= 3 ? 4 : 14);
+ 
+-      if (!pos.count<PAWN>(BLACK) && npm_b - npm_w <= BishopValueMg)
++      if (!pawn_count(pos, BLACK) && npm_b - npm_w <= BishopValueMg)
+           e->factor[BLACK] = uint8_t(npm_b <  RookValueMg && pos.count<ALL_PIECES>(BLACK) <= 2 ? SCALE_FACTOR_DRAW :
+                                       npm_w <= BishopValueMg && pos.count<ALL_PIECES>(BLACK) <= 3 ? 4 : 14);
+       break;
+diff --git a/src/movegen.cpp b/src/movegen.cpp
+index b57aa33..50d38c3 100644
+--- a/src/movegen.cpp
++++ b/src/movegen.cpp
+@@ -152,6 +152,7 @@ namespace {
+     const Bitboard pawns      = pos.pieces(Us, PAWN);
+     const Bitboard movable    = pos.board_bb(Us, PAWN) & ~pos.pieces();
+     const Bitboard capturable = pos.board_bb(Us, PAWN) &  pos.pieces(Them);
++    const Bitboard selfCapturable = pos.board_bb(Us, PAWN) & pos.self_capture_targets(Us);
+ 
+     target = Type == EVASIONS ? target : AllSquares;
+ 
+@@ -161,12 +162,16 @@ namespace {
+     Bitboard b3 = shift<Up>(shift<Up>(shift<Up>(pawns & tripleStepRegion) & movable) & movable) & movable & target;
+     Bitboard brc = shift<UpRight>(pawns) & capturable & target;
+     Bitboard blc = shift<UpLeft >(pawns) & capturable & target;
++    // Captures of own pieces: they are generated together with the quiet
++    // moves, unless they promote.
++    Bitboard brs = shift<UpRight>(pawns) & selfCapturable & target;
++    Bitboard bls = shift<UpLeft >(pawns) & selfCapturable & target;
+ 
+     Bitboard b1p = b1 & standardPromotionZone;
+     Bitboard b2p = b2 & standardPromotionZone;
+     Bitboard b3p = b3 & standardPromotionZone;
+-    Bitboard brcp = brc & standardPromotionZone;
+-    Bitboard blcp = blc & standardPromotionZone;
++    Bitboard brcp = (brc | brs) & standardPromotionZone;
++    Bitboard blcp = (blc | bls) & standardPromotionZone;
+ 
+     // Restrict regions based on rules and move generation type
+     if (pos.mandatory_pawn_promotion())
+@@ -176,6 +181,8 @@ namespace {
+         b3 &= ~standardPromotionZone;
+         brc &= ~standardPromotionZone;
+         blc &= ~standardPromotionZone;
++        brs &= ~standardPromotionZone;
++        bls &= ~standardPromotionZone;
+     }
+ 
+     if (Type == QUIET_CHECKS && pos.count<KING>(Them))
+@@ -211,6 +218,22 @@ namespace {
+         }
+     }
+ 
++    // Captures of own pieces, no promotions
++    if (Type == QUIETS || Type == EVASIONS || Type == NON_EVASIONS)
++    {
++        while (brs)
++        {
++            Square to = pop_lsb(brs);
++            moveList = make_move_and_gating<NORMAL>(pos, moveList, Us, to - UpRight, to);
++        }
++
++        while (bls)
++        {
++            Square to = pop_lsb(bls);
++            moveList = make_move_and_gating<NORMAL>(pos, moveList, Us, to - UpLeft, to);
++        }
++    }
++
+     // Promotions and underpromotions
+     while (brcp)
+         moveList = make_promotions<Us, Type, UpRight>(pos, moveList, pop_lsb(brcp));
+@@ -308,7 +331,7 @@ namespace {
+         PieceType promPt = pos.promoted_piece_type(Pt);
+         Bitboard b2 = promPt && (!pos.promotion_limit(promPt) || pos.promotion_limit(promPt) > pos.count(Us, promPt)) ? b1 : Bitboard(0);
+         Bitboard b3 = pos.piece_demotion() && pos.is_promoted(from) ? b1 : Bitboard(0);
+-        Bitboard pawnPromotions = (pos.promotion_pawn_types(Us) & Pt) ? (b & (Type == EVASIONS ? target : ~pos.pieces(Us)) & promotion_zone) : Bitboard(0);
++        Bitboard pawnPromotions = (pos.promotion_pawn_types(Us) & Pt) ? (b & (Type == EVASIONS ? target : (~pos.pieces(Us) | pos.self_capture_targets(Us))) & promotion_zone) : Bitboard(0);
+         Bitboard epSquares = (pos.en_passant_types(Us) & Pt) ? (attacks & ~quiets & pos.ep_squares() & ~pos.pieces()) : Bitboard(0);
+ 
+         // target squares considering pawn promotions
+@@ -383,18 +406,26 @@ namespace {
+     const Square ksq = pos.count<KING>(Us) ? pos.square<KING>(Us) : SQ_NONE;
+     Bitboard target;
+ 
++    // Own pieces that can be captured (see selfCapture). Giving up material is
++    // not a winning capture, so these moves are generated along with the
++    // quiets and are left out of CAPTURES and QUIET_CHECKS, which drive the
++    // quiescence search. Promotions are the exception, they are generated in
++    // one go for all target squares.
++    const Bitboard selfTargets = pos.self_capture_targets(Us);
++
+     // Skip generating non-king moves when in double check
+     if (Type != EVASIONS || !more_than_one(pos.checkers() & ~pos.non_sliding_riders()))
+     {
+         target = Type == EVASIONS     ?  between_bb(ksq, lsb(pos.checkers()))
+-               : Type == NON_EVASIONS ? ~pos.pieces( Us)
++               : Type == NON_EVASIONS ? ~pos.pieces( Us) | selfTargets
+                : Type == CAPTURES     ?  pos.pieces(~Us)
+-                                      : ~pos.pieces(   ); // QUIETS || QUIET_CHECKS
++               : Type == QUIETS       ? ~pos.pieces(   ) | selfTargets
++                                      : ~pos.pieces(   ); // QUIET_CHECKS
+ 
+         if (Type == EVASIONS)
+         {
+             if (pos.checkers() & pos.non_sliding_riders())
+-                target = ~pos.pieces(Us);
++                target = ~pos.pieces(Us) | selfTargets;
+             // Leaper attacks can not be blocked
+             Square checksq = lsb(pos.checkers());
+             if (LeaperAttacks[~Us][type_of(pos.piece_on(checksq))][checksq] & pos.square<KING>(Us))
+@@ -410,7 +441,7 @@ namespace {
+         // generate drops
+         if (pos.piece_drops() && Type != CAPTURES && (pos.can_drop(Us, ALL_PIECES) || pos.two_boards()))
+             for (PieceSet ps = pos.piece_types(); ps;)
+-                moveList = generate_drops<Us, Type>(pos, moveList, pop_lsb(ps), target & ~pos.pieces(~Us));
++                moveList = generate_drops<Us, Type>(pos, moveList, pop_lsb(ps), target & ~pos.pieces());
+ 
+         // Castling with non-king piece
+         if (pos.castling_king_piece(Us) != KING && Type != CAPTURES && pos.can_castle(Us & ANY_CASTLING))
+@@ -458,7 +489,7 @@ namespace {
+     if (pos.count<KING>(Us) && (!Checks || pos.blockers_for_king(~Us) & ksq))
+     {
+         Bitboard b = (  (pos.attacks_from(Us, KING, ksq) & pos.pieces())
+-                      | (pos.moves_from(Us, KING, ksq) & ~pos.pieces())) & (Type == EVASIONS ? ~pos.pieces(Us) : target);
++                      | (pos.moves_from(Us, KING, ksq) & ~pos.pieces())) & (Type == EVASIONS ? (~pos.pieces(Us) | selfTargets) : target);
+         while (b)
+             moveList = make_move_and_gating<NORMAL>(pos, moveList, Us, ksq, pop_lsb(b));
+ 
+diff --git a/src/movepick.cpp b/src/movepick.cpp
+index 940c17c..c86393d 100644
+--- a/src/movepick.cpp
++++ b/src/movepick.cpp
+@@ -91,7 +91,7 @@ MovePicker::MovePicker(const Position& p, Move ttm, Value th, const GateHistory*
+ 
+   assert(!pos.checkers());
+ 
+-  stage = PROBCUT_TT + !(ttm && pos.capture(ttm)
++  stage = PROBCUT_TT + !(ttm && pos.capture(ttm) && !pos.self_capture(ttm)
+                              && pos.pseudo_legal(ttm)
+                              && pos.see_ge(ttm, threshold));
+ }
+@@ -106,7 +106,8 @@ void MovePicker::score() {
+ 
+   for (auto& m : *this)
+       if constexpr (Type == CAPTURES)
+-          m.value =  int(PieceValue[MG][pos.piece_on(to_sq(m))]) * 6
++          // A promotion capturing an own piece does not win the captured material
++          m.value =  int(pos.self_capture(m) ? VALUE_ZERO : PieceValue[MG][pos.piece_on(to_sq(m))]) * 6
+                    + (*gateHistory)[pos.side_to_move()][gating_square(m)]
+                    + (*captureHistory)[pos.moved_piece(m)][to_sq(m)][type_of(pos.piece_on(to_sq(m)))];
+ 
+@@ -121,7 +122,7 @@ void MovePicker::score() {
+ 
+       else // Type == EVASIONS
+       {
+-          if (pos.capture(m))
++          if (pos.capture(m) && !pos.self_capture(m))
+               m.value =  PieceValue[MG][pos.piece_on(to_sq(m))]
+                        - Value(type_of(pos.moved_piece(m)));
+           else
+@@ -195,8 +196,9 @@ top:
+       [[fallthrough]];
+ 
+   case REFUTATION:
++      // Self-captures are generated with the quiets, so they can be refutations
+       if (select<Next>([&](){ return    *cur != MOVE_NONE
+-                                    && !pos.capture(*cur)
++                                    && (!pos.capture(*cur) || pos.self_capture(*cur))
+                                     &&  pos.pseudo_legal(*cur); }))
+           return *(cur - 1);
+       ++stage;
+diff --git a/src/parser.cpp b/src/parser.cpp
+index 96f3504..b340f7a 100644
+--- a/src/parser.cpp
++++ b/src/parser.cpp
+@@ -454,6 +454,7 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
+     parse_attribute("checking", v->checking);
+     parse_attribute("dropChecks", v->dropChecks);
+     parse_attribute("mustCapture", v->mustCapture);
++    parse_attribute("selfCapture", v->selfCapture);
+     parse_attribute("mustDrop", v->mustDrop);
+     parse_attribute("mustDropType", v->mustDropType, v->pieceToChar);
+     parse_attribute("pieceDrops", v->pieceDrops);
+@@ -660,6 +661,12 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
+     // so squares petrified by the current move would get out of sync.
+     if (v->wallingRule == DUCK && (v->petrifyOnCaptureTypes || (v->blastOnCapture && v->petrifyBlastPieces)))
+         errors.push_back("Can not use petrification with wallingRule = duck.");
++    // Self-captures are implemented for plain capture rules only: the captured
++    // piece is removed from the board and nothing else happens.
++    if (v->selfCapture && (   v->blastOnCapture || v->petrifyOnCaptureTypes || v->capturesToHand
++                           || v->mustCapture || v->mutuallyImmuneTypes || v->flipEnclosedPieces
++                           || v->extinctionPseudoRoyal))
++        errors.push_back("selfCapture can not be combined with blastOnCapture, petrifyOnCaptureTypes, capturesToHand, mustCapture, mutuallyImmuneTypes, flipEnclosedPieces, or extinctionPseudoRoyal.");
+ 
+     return v;
+ }
+diff --git a/src/position.cpp b/src/position.cpp
+index cd290f7..d0f8286 100644
+--- a/src/position.cpp
++++ b/src/position.cpp
+@@ -1487,8 +1487,9 @@ bool Position::pseudo_legal(const Move m) const {
+   if (pc == NO_PIECE || color_of(pc) != us)
+       return false;
+ 
+-  // The destination square cannot be occupied by a friendly piece
+-  if (pieces(us) & to)
++  // The destination square cannot be occupied by a friendly piece,
++  // unless the variant allows to capture it
++  if (pieces(us) & ~self_capture_targets(us) & to)
+       return false;
+ 
+   // Handle the special case of a pawn move
+@@ -1499,7 +1500,7 @@ bool Position::pseudo_legal(const Move m) const {
+       if (mandatory_pawn_promotion() && (promotion_zone(us) & to) && !sittuyin_promotion())
+           return false;
+ 
+-      if (   !(pawn_attacks_bb(us, from) & pieces(~us) & to)     // Not a capture
++      if (   !(pawn_attacks_bb(us, from) & (pieces(~us) | self_capture_targets(us)) & to) // Not a capture
+           && !((from + pawn_push(us) == to) && !(pieces() & to)) // Not a single push
+           && !(   (from + 2 * pawn_push(us) == to)               // Not a double push
+                && (double_step_region(us) & from)
+@@ -1584,9 +1585,12 @@ bool Position::gives_check(Move m) const {
+           return true;
+   }
+ 
+-  // Is there a discovered check?
++  // Is there a discovered check? A captured piece of our own is still on the
++  // board at this point, but it will not be there to attack through the
++  // vacated square once the move is made.
+   if (  ((type_of(m) != DROP && (blockers_for_king(~sideToMove) & from)) || (non_sliding_riders() & pieces(sideToMove)))
+-      && attackers_to(square<KING>(~sideToMove), occupied, sideToMove, janggiCannons) & occupied)
++      && attackers_to(square<KING>(~sideToMove), occupied, sideToMove, janggiCannons) & occupied
++        & ~(self_capture(m) ? square_bb(to) : Bitboard(0)))
+       return true;
+ 
+   // Is there a check by gated pieces?
+@@ -1717,7 +1721,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
+   st->pass = is_pass(m);
+ 
+   assert(color_of(pc) == us);
+-  assert(captured == NO_PIECE || color_of(captured) == (type_of(m) != CASTLING ? them : us));
++  assert(captured == NO_PIECE || color_of(captured) == (type_of(m) != CASTLING ? them : us) || self_capture(m));
+   assert(type_of(captured) != KING);
+ 
+   if (check_counting() && givesCheck)
+@@ -1751,10 +1755,11 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
+ 
+       // If the captured piece is a pawn, update pawn hash key, otherwise
+       // update non-pawn material.
++      // With self-captures the captured piece can belong to either side.
+       if (type_of(captured) == PAWN)
+           st->pawnKey ^= Zobrist::psq[captured][capsq];
+       else
+-          st->nonPawnMaterial[them] -= PieceValue[MG][captured];
++          st->nonPawnMaterial[color_of(captured)] -= PieceValue[MG][captured];
+ 
+       if (Eval::useNNUE)
+       {
+@@ -2081,6 +2086,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
+ 
+   // Set capture piece
+   st->capturedPiece = captured;
++  st->capturedOwnPiece = captured && color_of(captured) == us;
+ 
+   // Add gating piece
+   if (is_gating(m))
+@@ -2653,7 +2659,9 @@ bool Position::see_ge(Move m, Value threshold) const {
+       || count<CLOBBER_PIECE>() == count<ALL_PIECES>())
+       return VALUE_ZERO >= threshold;
+ 
+-  int swap = PieceValue[MG][piece_on(to)] - threshold;
++  // Capturing a piece of our own costs its value instead of winning it. The
++  // exchange on the target square then continues like after any other move.
++  int swap = (self_capture(m) ? -PieceValue[MG][piece_on(to)] : PieceValue[MG][piece_on(to)]) - threshold;
+   if (swap < 0)
+       return false;
+ 
+diff --git a/src/position.h b/src/position.h
+index 0e9c521..61be9ce 100644
+--- a/src/position.h
++++ b/src/position.h
+@@ -77,6 +77,7 @@ struct StateInfo {
+   Bitboard   pseudoRoyals;
+   OptBool    legalCapture;
+   bool       capturedpromoted;
++  bool       capturedOwnPiece; // the captured piece belonged to the side that moved
+   bool       shak;
+   bool       bikjang;
+   Bitboard   chased;
+@@ -168,6 +169,8 @@ public:
+   bool drop_checks() const;
+   bool must_capture() const;
+   bool has_capture() const;
++  bool self_capture() const;
++  Bitboard self_capture_targets(Color c) const;
+   bool must_drop() const;
+   bool piece_drops() const;
+   bool drop_loop() const;
+@@ -284,11 +287,13 @@ public:
+   bool pseudo_legal(const Move m) const;
+   bool virtual_drop(Move m) const;
+   bool capture(Move m) const;
++  bool self_capture(Move m) const;
+   bool capture_or_promotion(Move m) const;
+   Square capture_square(Square to) const;
+   bool gives_check(Move m) const;
+   Piece moved_piece(Move m) const;
+   Piece captured_piece() const;
++  bool captured_own_piece() const;
+   const std::string piece_to_partner() const;
+ 
+   // Piece specific
+@@ -670,6 +675,19 @@ inline bool Position::has_capture() const {
+   return false;
+ }
+ 
++inline bool Position::self_capture() const {
++  assert(var != nullptr);
++  return var->selfCapture;
++}
++
++/// Position::self_capture_targets() returns the pieces of the given color that
++/// can be captured by their own side. The king is never capturable.
++
++inline Bitboard Position::self_capture_targets(Color c) const {
++  assert(var != nullptr);
++  return var->selfCapture ? pieces(c) & ~pieces(c, KING) : Bitboard(0);
++}
++
+ inline bool Position::must_drop() const {
+   assert(var != nullptr);
+   return var->mustDrop;
+@@ -1435,17 +1453,41 @@ inline bool Position::is_chess960() const {
+   return chess960;
+ }
+ 
++/// Position::capture_or_promotion() tells the search whether a move belongs to
++/// the tactical (capture) stage of move ordering. A self-capture gives up
++/// material instead of winning it, so unless it is also a promotion the search
++/// handles it like any other sacrificial quiet move: it is generated with the
++/// quiets, ordered by the quiet histories, and pruned by its (negative) SEE.
++
+ inline bool Position::capture_or_promotion(Move m) const {
+   assert(is_ok(m));
+-  return type_of(m) == PROMOTION || type_of(m) == EN_PASSANT || (type_of(m) != CASTLING && !empty(to_sq(m)));
++  return type_of(m) == PROMOTION || type_of(m) == EN_PASSANT || (type_of(m) != CASTLING && !empty(to_sq(m)) && !self_capture(m));
+ }
+ 
++/// Position::capture() tests whether a move removes a piece from the board,
++/// no matter which side that piece belongs to.
++
+ inline bool Position::capture(Move m) const {
+   assert(is_ok(m));
+   // Castling is encoded as "king captures rook"
+   return (!empty(to_sq(m)) && type_of(m) != CASTLING && from_sq(m) != to_sq(m)) || type_of(m) == EN_PASSANT;
+ }
+ 
++/// Position::self_capture() tests whether a move captures a piece of the
++/// moving side.
++
++inline bool Position::self_capture(Move m) const {
++  assert(is_ok(m));
++  // Castling is encoded as "king captures rook", and passing as from == to.
++  // The move can be an unverified one from the TT or the killers, so the
++  // origin square is not guaranteed to hold a piece.
++  if (!var->selfCapture || type_of(m) == CASTLING || type_of(m) == DROP || from_sq(m) == to_sq(m))
++      return false;
++  Piece pc = piece_on(from_sq(m));
++  Piece captured = piece_on(to_sq(m));
++  return pc != NO_PIECE && captured != NO_PIECE && color_of(pc) == color_of(captured);
++}
++
+ inline Square Position::capture_square(Square to) const {
+   assert(is_ok(to));
+   // The capture square of en passant is either the marked ep piece or the closest piece behind the target square
+@@ -1472,6 +1514,13 @@ inline Piece Position::captured_piece() const {
+   return st->capturedPiece;
+ }
+ 
++/// Position::captured_own_piece() tells whether the piece captured by the last
++/// move belonged to the side that made the move (see selfCapture).
++
++inline bool Position::captured_own_piece() const {
++  return st->capturedPiece && st->capturedOwnPiece;
++}
++
+ inline Bitboard Position::fog_area() const {
+   Bitboard b = board_bb();
+   // Our own pieces are visible
+diff --git a/src/search.cpp b/src/search.cpp
+index 5f042a0..021314a 100644
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -698,7 +698,8 @@ namespace {
+     // Step 1. Initialize node
+     Thread* thisThread = pos.this_thread();
+     ss->inCheck        = pos.checkers();
+-    priorCapture       = pos.captured_piece();
++    // A capture of an own piece is handled like a quiet move (see Position::capture_or_promotion)
++    priorCapture       = pos.captured_piece() && !pos.captured_own_piece();
+     Color us           = pos.side_to_move();
+     moveCount          = captureCount = quietCount = ss->moveCount = 0;
+     bestValue          = -VALUE_INFINITE;
+@@ -1661,7 +1662,8 @@ moves_loop: // When in check, search starts from here
+           if (moveCount > 2)
+               continue;
+ 
+-          futilityValue = futilityBase + PieceValue[EG][pos.piece_on(to_sq(move))];
++          futilityValue = futilityBase + (pos.self_capture(move) ? -PieceValue[EG][pos.piece_on(to_sq(move))]
++                                                                 :  PieceValue[EG][pos.piece_on(to_sq(move))]);
+ 
+           if (futilityValue <= alpha)
+           {
+@@ -1848,7 +1850,7 @@ moves_loop: // When in check, search starts from here
+     // Extra penalty for a quiet early move that was not a TT move or
+     // main killer move in previous ply when it gets refuted.
+     if (   ((ss-1)->moveCount == 1 + (ss-1)->ttHit || ((ss-1)->currentMove == (ss-1)->killers[0]))
+-        && !pos.captured_piece())
++        && (!pos.captured_piece() || pos.captured_own_piece()))
+             update_continuation_histories(ss-1, pos.piece_on(prevSq), prevSq, -bonus1);
+ 
+     // Decrease stats for all non-best capture moves
+diff --git a/src/thread.cpp b/src/thread.cpp
+index fc78957..b80901b 100644
+--- a/src/thread.cpp
++++ b/src/thread.cpp
+@@ -33,6 +33,24 @@ namespace Stockfish {
+ ThreadPool Threads; // Global object
+ 
+ 
++#ifdef SINGLE_THREADED
++
++/// Without native threads (e.g. WebAssembly without pthreads) a Thread only
++/// holds the state of a search, and the search runs to completion on the
++/// calling thread: start_searching() returns when the search has finished.
++
++Thread::Thread(size_t n) : idx(n) {
++
++  searching = false;
++}
++
++Thread::~Thread() {
++
++  assert(!searching);
++}
++
++#else
++
+ /// Thread constructor launches the thread and waits until it goes to sleep
+ /// in idle_loop(). Note that 'searching' and 'exit' should be already set.
+ 
+@@ -54,6 +72,8 @@ Thread::~Thread() {
+   stdThread.join();
+ }
+ 
++#endif
++
+ 
+ /// Thread::clear() reset histories, usually before a new game
+ 
+@@ -80,9 +100,15 @@ void Thread::clear() {
+ 
+ void Thread::start_searching() {
+ 
++#ifdef SINGLE_THREADED
++  searching = true;
++  search();
++  searching = false;
++#else
+   std::lock_guard<std::mutex> lk(mutex);
+   searching = true;
+   cv.notify_one(); // Wake up the thread in idle_loop()
++#endif
+ }
+ 
+ 
+@@ -91,8 +117,10 @@ void Thread::start_searching() {
+ 
+ void Thread::wait_for_search_finished() {
+ 
++#ifndef SINGLE_THREADED
+   std::unique_lock<std::mutex> lk(mutex);
+   cv.wait(lk, [&]{ return !searching; });
++#endif
+ }
+ 
+ 
+diff --git a/src/tt.cpp b/src/tt.cpp
+index 5982d93..057d59a 100644
+--- a/src/tt.cpp
++++ b/src/tt.cpp
+@@ -85,6 +85,11 @@ void TranspositionTable::resize(size_t mbSize) {
+ 
+ void TranspositionTable::clear() {
+ 
++#ifdef SINGLE_THREADED
++  std::memset(table, 0, clusterCount * sizeof(Cluster));
++  return;
++#endif
++
+   std::vector<std::thread> threads;
+ 
+   for (size_t idx = 0; idx < Options["Threads"]; ++idx)
+diff --git a/src/uci.cpp b/src/uci.cpp
+index 972adc6..2a300dd 100644
+--- a/src/uci.cpp
++++ b/src/uci.cpp
+@@ -42,6 +42,11 @@ extern vector<string> setup_bench(const Position&, istream&);
+ 
+ namespace {
+ 
++#ifdef SINGLE_THREADED
++  // The command line handed in by UCI::command() for UCI::loop() to execute
++  const string* pendingCommand = nullptr;
++#endif
++
+   // position() is called when engine receives the "position" UCI command.
+   // The function sets up the position described in the given FEN string ("fen")
+   // or the starting position ("startpos") and then makes the moves given in the
+@@ -295,21 +300,30 @@ namespace {
+ 
+ void UCI::loop(int argc, char* argv[]) {
+ 
+-  Position pos;
++  // The session state is static so that a single-threaded build, which can
++  // not block on stdin, can come back here for one command at a time
++  // (see UCI::command).
++  static Position pos;
++  static StateListPtr states;
++  static std::vector<Move> banmoves = {}; // UCCI banmoves state
++  static bool initialized = false;
+   string token, cmd;
+-  StateListPtr states(new std::deque<StateInfo>(1));
+ 
+-  assert(variants.find(Options["UCI_Variant"])->second != nullptr);
+-  pos.set(variants.find(Options["UCI_Variant"])->second, variants.find(Options["UCI_Variant"])->second->startFen, false, &states->back(), Threads.main());
++  if (!initialized)
++  {
++      initialized = true;
++      states = StateListPtr(new std::deque<StateInfo>(1));
++
++      assert(variants.find(Options["UCI_Variant"])->second != nullptr);
++      pos.set(variants.find(Options["UCI_Variant"])->second, variants.find(Options["UCI_Variant"])->second->startFen, false, &states->back(), Threads.main());
++
++      // XBoard state machine
++      XBoard::stateMachine = new XBoard::StateMachine(pos, states);
++  }
+ 
+   for (int i = 1; i < argc; ++i)
+       cmd += std::string(argv[i]) + " ";
+ 
+-  // XBoard state machine
+-  XBoard::stateMachine = new XBoard::StateMachine(pos, states);
+-  // UCCI banmoves state
+-  std::vector<Move> banmoves = {};
+-
+   if (argc > 1 && (std::strcmp(argv[1], "noautoload") == 0))
+   {
+       cmd = "";
+@@ -324,8 +338,19 @@ void UCI::loop(int argc, char* argv[]) {
+   }
+ 
+   do {
++#ifdef SINGLE_THREADED
++      if (argc == 1)
++      {
++          // Return to the caller until the next command is handed in
++          if (!pendingCommand)
++              return;
++          cmd = *pendingCommand;
++          pendingCommand = nullptr;
++      }
++#else
+       if (argc == 1 && !getline(cin, cmd)) // Block here waiting for input or EOF
+           cmd = "quit";
++#endif
+ 
+       istringstream is(cmd);
+ 
+@@ -426,6 +451,21 @@ void UCI::loop(int argc, char* argv[]) {
+ }
+ 
+ 
++#ifdef SINGLE_THREADED
++
++/// UCI::command() executes a single command line and returns when it is done,
++/// which for 'go' means when the search has finished. It replaces reading
++/// stdin in UCI::loop() where no thread is available to wait for input.
++
++void UCI::command(const std::string& cmd) {
++
++  pendingCommand = &cmd;
++  loop(1, nullptr);
++}
++
++#endif
++
++
+ /// UCI::value() converts a Value to a string suitable for use with the UCI
+ /// protocol specification:
+ ///
+diff --git a/src/uci.h b/src/uci.h
+index ef22a53..b03bfa0 100644
+--- a/src/uci.h
++++ b/src/uci.h
+@@ -85,6 +85,9 @@ private:
+ 
+ void init(OptionsMap&);
+ void loop(int argc, char* argv[]);
++#ifdef SINGLE_THREADED
++void command(const std::string& cmd);
++#endif
+ std::string value(Value v);
+ std::string square(const Position& pos, Square s);
+ std::string dropped_piece(const Position& pos, Move m);
+diff --git a/src/variant.cpp b/src/variant.cpp
+index 6271c10..a7b05da 100644
+--- a/src/variant.cpp
++++ b/src/variant.cpp
+@@ -2243,6 +2243,8 @@ void VariantMap::parse(std::string path) {
+ 
+ template void VariantMap::parse<true>(std::string path);
+ template void VariantMap::parse<false>(std::string path);
++template void VariantMap::parse_istream<true>(std::istream& file);
++template void VariantMap::parse_istream<false>(std::istream& file);
+ 
+ void VariantMap::add(std::string s, Variant* v) {
+   insert(std::pair<std::string, const Variant*>(s, v->conclude()));
+diff --git a/src/variant.h b/src/variant.h
+index 9a4cf52..4a9b7de 100644
+--- a/src/variant.h
++++ b/src/variant.h
+@@ -88,6 +88,7 @@ struct Variant {
+   bool checking = true;
+   bool dropChecks = true;
+   bool mustCapture = false;
++  bool selfCapture = false;
+   bool mustDrop = false;
+   PieceType mustDropType = ALL_PIECES;
+   bool pieceDrops = false;
+diff --git a/src/variants.ini b/src/variants.ini
+index 20dd348..48fddfa 100644
+--- a/src/variants.ini
++++ b/src/variants.ini
+@@ -212,6 +212,7 @@
+ # checking: allow checks [bool] (default: true)
+ # dropChecks: allow checks by piece drops [bool] (default: true)
+ # mustCapture: captures are mandatory (check evasion still takes precedence) [bool] (default: false)
++# selfCapture: pieces can also capture pieces of their own side, except for the king [bool] (default: false)
+ # mustDrop: drops are mandatory (e.g., for Sittuyin setup phase) [bool] (default: false)
+ # mustDropType: piece type for which piece drops are mandatory [PieceType] (default: *)
+ # pieceDrops: enable piece drops [bool] (default: false)
+@@ -353,6 +354,12 @@
+ customPiece1 = p:mWfceFifmnD
+ pawnTypes = p
+ 
++# Self-capture chess
++# Every piece may capture a piece of its own side the same way it captures
++# an enemy piece. Only the king can never be captured.
++[selfcapture:chess]
++selfCapture = true
++
+ # Hybrid variant of three-check chess and crazyhouse, using crazyhouse as a template
+ [3check-crazyhouse:crazyhouse]
+ startFen = rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR[] w KQkq - 3+3 0 1
+diff --git a/src/xboard.cpp b/src/xboard.cpp
+index 20b9712..8c5c79d 100644
+--- a/src/xboard.cpp
++++ b/src/xboard.cpp
+@@ -17,6 +17,7 @@
+ */
+ 
+ #include <iostream>
++#include <iterator>
+ #include <string>
+ 
+ #include "evaluate.h"
