@@ -16,7 +16,7 @@ export class StrongEngine {
   start() {
     try {
       // The number is set by tools/set-version.js along with the page's others
-      this.worker = new Worker("js/engine/worker.js?v=8");
+      this.worker = new Worker("js/engine/worker.js?v=9");
     } catch (error) {
       this.fail(error);
       return;

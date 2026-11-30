@@ -10,7 +10,7 @@
 //
 // No page code here, so the same file runs in the test scripts.
 
-import { parseFen, applyMove } from "./coach.js?v=8";
+import { parseFen, applyMove } from "./coach.js?v=9";
 
 export const LEVELS = [
   { id: "new", name: "New to chess", text: "Still finding their feet. Good for a first game." },
@@ -59,6 +59,9 @@ export const STYLES = {
 //   Jules 4-6 against plain 5                 Zara  4-5 against plain 9
 //   Tariq 10-5 against plain 9 (twenty games) Ines  7-1 against plain 9
 //   Sofia 4-5 against plain 14                Ivo   5-3 against plain 14, 1-7 against plain 20
+//
+// With free pawns on (twenty games each): Otis 0-17 against plain -20, Jules
+// 10-7 against plain 5, Ivo 6-8 against plain 14 and 2-15 against plain 20.
 //
 // Ravi and Tariq take their own pieces on few moves (about one in twenty and
 // one in thirty that the engine would not have played). Even so, each lost to
@@ -116,17 +119,15 @@ export const levelOf = (character) => LEVELS.find((l) => l.id === character.leve
 // move it picked.
 export const candidatesFor = (character) => (character.style !== "plain" ? 8 : character.skill < 20 ? 4 : 1);
 
-// With free pawns on, a self-capturer also likes pawn side-steps, but pays
-// much less for one than for taking a piece of its own: in test games a full
-// window made it side-step on 40% of its moves and lose nearly every game.
-const FREE_STEP_WINDOW = 70;
-
 const centipawns = (score) => (score.mate !== undefined ? (score.mate > 0 ? 100000 : -100000) : score.cp);
 
 // Does a move suit a quirk? 'm' is a move as coach.js describes it.
 function suits(style, m, freePawns) {
   switch (style) {
-    case "wild": return m.own || (freePawns && !!m.freeStep);
+    // Only their own pieces: a self-capturer that also liked free pawn steps
+    // made them on a third of its moves and lost nearly every game to a
+    // weaker plain player. The pawn dancer is the one for those.
+    case "wild": return m.own;
     case "pawneater": return m.own && m.captured === "p";
     case "opener": return m.own && "rbq".includes(m.type);
     // Sideways and backward steps when the rule allows them, else pawn pushes
@@ -161,7 +162,6 @@ export function styleMove(fen, reply, character, { freePawns = false } = {}) {
     if (gap > character.window) continue;
     const step = applyMove(pos, line.move);
     if (!step || !suits(character.style, step.move, freePawns)) continue;
-    if (character.style === "wild" && step.move.freeStep && gap > Math.min(character.window, FREE_STEP_WINDOW)) continue;
     if (!pick || centipawns(line.score) > centipawns(pick.score)) pick = line;
   }
   return pick ? { best: pick.move, pv: pick.pv, score: pick.score, instead: reply.best } : null;

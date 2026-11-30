@@ -33,7 +33,7 @@ const engineReady = (async () => {
     FairyStockfish({ print: (line) => output.push(line), printErr: (line) => output.push(line) }),
     // Numbered with the page's files (tools/set-version.js): it holds piece
     // values as well as rules, so it changes more often than the engine
-    fetch("variants.ini?v=8").then((r) => {
+    fetch("variants.ini?v=9").then((r) => {
       if (!r.ok) throw new Error("variants.ini: HTTP " + r.status);
       return r.text();
     }),
