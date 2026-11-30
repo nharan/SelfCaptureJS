@@ -1,8 +1,10 @@
 import { Chessboard, MARKER_TYPE, INPUT_EVENT_TYPE } from "../cm-chessboard/Chessboard.js";
-import { StrongEngine } from "./strong-engine.js";
-import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, sideName } from "./coach.js";
-import { CHARACTERS, STYLES, characterById, candidatesFor, styleMove } from "./characters.js";
-import { Music } from "./music.js";
+// The ?v= numbers are set together by tools/set-version.js, so that a browser
+// never runs a new copy of this file with an older copy of another.
+import { StrongEngine } from "./strong-engine.js?v=6";
+import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, sideName } from "./coach.js?v=6";
+import { CHARACTERS, LEVELS, STYLES, characterById, levelOf, candidatesFor, styleMove } from "./characters.js?v=6";
+import { Music } from "./music.js?v=6";
 
 /* ---------- small helpers ---------- */
 
@@ -106,12 +108,14 @@ const variantName = () => (freePawns ? "selfcapture-freepawns" : "selfcapture");
 // used before (engine/scripts/match.js with FSF_OPTIONS): ten games a pair at
 // 0.1 s a move, each step up winning 6-3, 9-1, 10-0, 9-1, 10-0, 8-2 and 6-4.
 // The old engine lost to skill 5 and beat skill 0, so it sits at the fourth.
-const DEFAULT_OPPONENT = "brick";
-// Visitors who picked a numbered level before characters existed keep its strength
+const DEFAULT_OPPONENT = "bruno";
+// Visitors who picked a numbered level, or one of the first eight opponents,
+// keep the nearest of today's characters
 const savedLevel = store.get("level", null);
+const formerByLevel = ["pip", "chomp", "dash", "brick", "jinx", "blaze", "sage", "engine"];
 let opponent =
   characterById(store.get("opponent", null)) ||
-  (savedLevel && CHARACTERS[savedLevel - 1]) ||
+  (savedLevel && characterById(formerByLevel[savedLevel - 1])) ||
   characterById(DEFAULT_OPPONENT);
 const QUICK_MS = 600;
 
@@ -1190,29 +1194,36 @@ $("thinkingTime").addEventListener("click", (event) => {
 
 const opponentDialog = $("opponentDialog");
 
-// A character's picture: its piece on a tile in the colour of its style
-function avatar(character) {
-  return el("span", { class: "avatar tile-" + STYLES[character.style].tile }, el("img", { src: pieceImage(character.piece), alt: "" }));
+// A character's portrait (drawn by tools/make-portraits.js)
+function avatar(character, size = "") {
+  return el("span", { class: "avatar " + size }, el("img", { src: `assets/images/people/${character.id}.svg`, alt: "" }));
 }
-
-const strengthOf = (character) => CHARACTERS.indexOf(character) + 1;
 
 function renderOpponent() {
   $("opponentAvatar").replaceWith(Object.assign(avatar(opponent), { id: "opponentAvatar" }));
   $("opponentName").textContent = opponent.name;
-  $("opponentSummary").textContent = `${opponent.name}, strength ${strengthOf(opponent)} of ${CHARACTERS.length}. ${opponent.text}`;
+  $("opponentLevel").textContent = `${levelOf(opponent).name} · ${STYLES[opponent.style]}`;
+  $("opponentSummary").textContent = `${opponent.name} (${levelOf(opponent).name}). ${opponent.text}`;
+  // One section per level, three people in each
   $("castList").replaceChildren(
-    ...CHARACTERS.map((character) =>
+    ...LEVELS.map((level) =>
       el(
-        "button",
-        { type: "button", class: "cast-card", "aria-pressed": String(character === opponent), onclick: () => setOpponent(character) },
-        avatar(character),
+        "section",
+        { class: "cast-level", "aria-labelledby": "level-" + level.id },
+        el("div", { class: "cast-level-head" }, el("h3", { id: "level-" + level.id, text: level.name }), el("p", { class: "muted", text: level.text })),
         el(
-          "span",
-          { class: "cast-words" },
-          el("span", { class: "cast-name" }, character.name, el("span", { class: "cast-style", text: STYLES[character.style].label })),
-          el("span", { class: "cast-text", text: character.text }),
-          el("span", { class: "cast-strength", text: `Strength ${strengthOf(character)} of ${CHARACTERS.length}` })
+          "div",
+          { class: "cast" },
+          CHARACTERS.filter((character) => character.level === level.id).map((character) =>
+            el(
+              "button",
+              { type: "button", class: "cast-card", "aria-pressed": String(character === opponent), onclick: () => setOpponent(character) },
+              avatar(character, "large"),
+              el("span", { class: "cast-name", text: character.name }),
+              el("span", { class: "cast-style", text: STYLES[character.style] }),
+              el("span", { class: "cast-text", text: character.text })
+            )
+          )
         )
       )
     )
