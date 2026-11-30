@@ -31,7 +31,9 @@ let currentSkill = 20;
 const engineReady = (async () => {
   const [module, variants] = await Promise.all([
     FairyStockfish({ print: (line) => output.push(line), printErr: (line) => output.push(line) }),
-    fetch("variants.ini").then((r) => {
+    // Numbered with the page's files (tools/set-version.js): it holds piece
+    // values as well as rules, so it changes more often than the engine
+    fetch("variants.ini?v=8").then((r) => {
       if (!r.ok) throw new Error("variants.ini: HTTP " + r.status);
       return r.text();
     }),

@@ -5,8 +5,9 @@
 // Every file of the page is fetched as name?v=N. Raising N with each release
 // makes browsers (and the cache in front of the site) fetch all of them
 // afresh together, so that nobody runs a new file with an older copy of
-// another. The engine itself (js/engine/fairy-stockfish.*, variants.ini) is
-// not numbered: it changes rarely, and its files are checked on every load.
+// another. The engine itself (js/engine/fairy-stockfish.*) is not numbered:
+// it changes rarely, and its files are checked on every load. Its variant
+// definitions (variants.ini, fetched by js/engine/worker.js) are numbered.
 
 const fs = require("fs");
 const path = require("path");
@@ -17,7 +18,7 @@ if (!/^\d+$/.test(version || "")) {
   process.exit(1);
 }
 const root = path.join(__dirname, "..");
-for (const file of ["index.html", "js/main.js", "js/characters.js", "js/strong-engine.js"]) {
+for (const file of ["index.html", "js/main.js", "js/characters.js", "js/strong-engine.js", "js/engine/worker.js"]) {
   const full = path.join(root, file);
   const before = fs.readFileSync(full, "utf8");
   const after = before.replace(/\?v=\d+/g, "?v=" + version);

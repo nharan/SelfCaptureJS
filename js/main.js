@@ -1,10 +1,10 @@
 import { Chessboard, MARKER_TYPE, INPUT_EVENT_TYPE } from "../cm-chessboard/Chessboard.js";
 // The ?v= numbers are set together by tools/set-version.js, so that a browser
 // never runs a new copy of this file with an older copy of another.
-import { StrongEngine } from "./strong-engine.js?v=7";
-import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, sideName } from "./coach.js?v=7";
-import { CHARACTERS, LEVELS, STYLES, characterById, levelOf, candidatesFor, styleMove } from "./characters.js?v=7";
-import { Music } from "./music.js?v=7";
+import { StrongEngine } from "./strong-engine.js?v=8";
+import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, sideName } from "./coach.js?v=8";
+import { CHARACTERS, LEVELS, STYLES, characterById, levelOf, candidatesFor, styleMove } from "./characters.js?v=8";
+import { Music } from "./music.js?v=8";
 
 /* ---------- small helpers ---------- */
 
