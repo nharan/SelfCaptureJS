@@ -205,30 +205,78 @@ function boardCell(square) {
   return { col: flipped ? 7 - file : file, row: flipped ? 7 - row : row };
 }
 
-function drawOverlayItem(item) {
-  let node;
-  if (item.kind === "arrow") {
-    const a = boardCell(item.from);
-    const b = boardCell(item.to);
-    const x1 = a.col * 12.5 + 6.25;
-    const y1 = a.row * 12.5 + 6.25;
-    const dx = b.col * 12.5 + 6.25 - x1;
-    const dy = b.row * 12.5 + 6.25 - y1;
-    node = el("div", { class: "arrow " + item.style });
-    node.style.left = x1 + "%";
-    node.style.top = y1 + "%";
-    node.style.width = Math.max(Math.sqrt(dx * dx + dy * dy) - 2.5, 2) + "%";
-    node.style.transform = `rotate(${(Math.atan2(dy, dx) * 180) / Math.PI}deg)`;
-  } else {
-    const cell = boardCell(item.square);
-    node = item.kind === "ghost"
-      ? el("div", { class: "ghost" }, el("img", { src: pieceImage(item.piece), alt: "" }))
-      : el("div", { class: "mark " + item.style });
-    node.style.left = cell.col * 12.5 + "%";
-    node.style.top = cell.row * 12.5 + "%";
+// Arrows are drawn the way lichess draws them: a thick shaft with a round
+// start and a solid triangular head, slightly see-through, on a layer whose
+// units are board squares.
+const SVG_NS = "http://www.w3.org/2000/svg";
+const ARROW_COLORS = { "arrow-peek": "#2F6FD0", "arrow-good": "#1F7A4D", "arrow-threat": "#232838" };
+
+function svgNode(tag, attrs) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  return node;
+}
+
+// The arrow heads, one per colour, defined once for every board on the page
+function arrowHeads() {
+  if (document.getElementById("arrowHeads")) return;
+  const defs = svgNode("defs", {});
+  for (const [style, color] of Object.entries(ARROW_COLORS)) {
+    const marker = svgNode("marker", { id: "head-" + style, orient: "auto", overflow: "visible", markerWidth: 4, markerHeight: 4, refX: 2.05, refY: 2 });
+    marker.append(svgNode("path", { d: "M0,0 V4 L3,2 Z", fill: color }));
+    defs.append(marker);
   }
+  const holder = svgNode("svg", { id: "arrowHeads", width: 0, height: 0, "aria-hidden": "true" });
+  holder.style.position = "absolute";
+  holder.append(defs);
+  document.body.append(holder);
+}
+
+// The arrow layer of a board, kept as the last child so that arrows lie on top
+function arrowLayer(root) {
+  let layer = root.querySelector(":scope > svg.arrow-layer");
+  if (!layer) {
+    arrowHeads();
+    layer = svgNode("svg", { class: "arrow-layer", viewBox: "0 0 8 8" });
+    root.append(layer);
+  }
+  return layer;
+}
+
+// 'a' and 'b' are { col, row } cells as they appear on the screen
+function arrowLine(a, b, style) {
+  const x1 = a.col + 0.5;
+  const y1 = a.row + 0.5;
+  const x2 = b.col + 0.5;
+  const y2 = b.row + 0.5;
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+  const width = 10 / 64;
+  // The shaft stops short of the square's middle; the head reaches it
+  return svgNode("line", {
+    x1, y1,
+    x2: x2 - Math.cos(angle) * width,
+    y2: y2 - Math.sin(angle) * width,
+    stroke: ARROW_COLORS[style],
+    "stroke-width": width,
+    "stroke-linecap": "round",
+    "marker-end": `url(#head-${style})`,
+  });
+}
+
+function drawOverlayItem(item) {
+  if (item.kind === "arrow") {
+    item.node = arrowLine(boardCell(item.from), boardCell(item.to), item.style);
+    arrowLayer(overlay).append(item.node);
+    return;
+  }
+  const cell = boardCell(item.square);
+  const node = item.kind === "ghost"
+    ? el("div", { class: "ghost" }, el("img", { src: pieceImage(item.piece), alt: "" }))
+    : el("div", { class: "mark " + item.style });
+  node.style.left = cell.col * 12.5 + "%";
+  node.style.top = cell.row * 12.5 + "%";
   item.node = node;
-  overlay.append(node);
+  overlay.insertBefore(node, overlay.querySelector(":scope > svg.arrow-layer"));
 }
 
 function addOverlay(item) {
@@ -1314,17 +1362,8 @@ function renderMiniBoard(root, placement, marks = {}) {
   }
   for (const square of marks.dots || []) root.append(at(el("div", { class: "dot" }), square));
   if (marks.arrow) {
-    const { from, to } = marks.arrow;
-    const x1 = (from.charCodeAt(0) - 97) * 12.5 + 6.25;
-    const y1 = (8 - Number(from[1])) * 12.5 + 6.25;
-    const dx = (to.charCodeAt(0) - 97) * 12.5 + 6.25 - x1;
-    const dy = (8 - Number(to[1])) * 12.5 + 6.25 - y1;
-    const arrow = el("div", { class: "arrow arrow-peek" });
-    arrow.style.left = x1 + "%";
-    arrow.style.top = y1 + "%";
-    arrow.style.width = Math.max(Math.sqrt(dx * dx + dy * dy) - 2.5, 2) + "%";
-    arrow.style.transform = `rotate(${(Math.atan2(dy, dx) * 180) / Math.PI}deg)`;
-    root.append(arrow);
+    const cell = (square) => ({ col: square.charCodeAt(0) - 97, row: 8 - Number(square[1]) });
+    arrowLayer(root).append(arrowLine(cell(marks.arrow.from), cell(marks.arrow.to), "arrow-peek"));
   }
   if (marks.held) {
     const held = at(el("div", { class: "piece held" }, el("img", { src: pieceImage(marks.held.piece), alt: "" })), marks.held.square);
