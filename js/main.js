@@ -1,10 +1,10 @@
 import { Chessboard, MARKER_TYPE, INPUT_EVENT_TYPE } from "../cm-chessboard/Chessboard.js";
 // The ?v= numbers are set together by tools/set-version.js, so that a browser
 // never runs a new copy of this file with an older copy of another.
-import { StrongEngine } from "./strong-engine.js?v=9";
-import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, sideName } from "./coach.js?v=9";
-import { CHARACTERS, LEVELS, STYLES, characterById, levelOf, candidatesFor, styleMove } from "./characters.js?v=9";
-import { Music } from "./music.js?v=9";
+import { StrongEngine } from "./strong-engine.js?v=10";
+import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, san, sideName } from "./coach.js?v=10";
+import { CHARACTERS, LEVELS, STYLES, characterById, levelOf, chooseMove } from "./characters.js?v=10";
+import { Music } from "./music.js?v=10";
 
 /* ---------- small helpers ---------- */
 
@@ -98,6 +98,10 @@ const game = new engine();
 // (A browser may still hold an older copy of the rules file for a few minutes
 // after an update; the rule is then unavailable until the page is reloaded.)
 const canFreePawns = typeof game.setFreePawns === "function";
+// Links from the front page: ?free=1 arrives with the free pawn rule on,
+// ?watch=ivo,zara starts a game between those two
+const arrival = new URLSearchParams(location.search);
+if (arrival.get("free") === "1" && canFreePawns) store.set("freePawns", true);
 let freePawns = canFreePawns && store.get("freePawns", false);
 if (canFreePawns) game.setFreePawns(freePawns);
 const variantName = () => (freePawns ? "selfcapture-freepawns" : "selfcapture");
@@ -119,16 +123,20 @@ let opponent =
   characterById(DEFAULT_OPPONENT);
 const QUICK_MS = 600;
 
-// Asks the engine for the opponent's move in a position, in the opponent's
-// style. Resolves to { best, pv, score } and, when the style changed the
-// move, 'instead': the move the engine itself would have played.
-async function opponentSearch(fen, movetimeMs) {
-  const reply = await strongEngine.analyse(fen, {
-    movetime: opponent.quick ? Math.min(QUICK_MS, movetimeMs) : movetimeMs,
-    skill: opponent.skill,
-    multipv: candidatesFor(opponent),
+// A game the computer plays against itself has a character on each side:
+// { w, b }. It stays set once that game is over, for the result's wording.
+let watch = null;
+const moverFor = (fen) => (watch && aiVsAiRunning ? watch[fen.split(" ")[1]] : opponent);
+
+// Asks the engine for the computer's move in a position, in the style of the
+// character who is to move. Resolves to { best, pv, score } and, when the
+// style changed the move, 'instead': the move the engine would have played.
+function opponentSearch(fen, movetimeMs) {
+  const who = moverFor(fen);
+  return chooseMove(fen, who, (position, limits) => strongEngine.analyse(position, limits), {
+    freePawns,
+    movetime: who.quick ? Math.min(QUICK_MS, movetimeMs) : movetimeMs,
   });
-  return styleMove(fen, reply, opponent, { freePawns }) || reply;
 }
 
 // The computer opponent: the strong engine in a web worker. Peek asks it too.
@@ -209,8 +217,10 @@ function setLastMove(from, to) {
   drawLastMove();
 }
 function drawLastMove() {
+  // While an earlier position is shown, its own move stays marked
+  if (reviewing) return;
   board.removeMarkers(MARK.last);
-  if (lastMove && !reviewing) {
+  if (lastMove) {
     board.addMarker(MARK.last, lastMove.from);
     board.addMarker(MARK.last, lastMove.to);
   }
@@ -385,18 +395,21 @@ function updateStatus() {
     board.disableMoveInput();
     if (status.over.startsWith("Checkmate")) {
       const winner = mover === "w" ? "b" : "w";
-      uiState.textContent = winner === humanSide ? "Checkmate. You win!" : `Checkmate. ${sideName(winner)} wins.`;
+      if (watch) uiState.textContent = `Checkmate. ${watch[winner].name} wins.`;
+      else uiState.textContent = winner === humanSide ? "Checkmate. You win!" : `Checkmate. ${sideName(winner)} wins.`;
     } else {
       uiState.textContent = status.over.replace(/^Game (is a draw|drawn)/, "Draw");
     }
-    sideLabel.textContent = "Game over";
+    sideLabel.textContent = watch ? `Game over · ${watch.w.name} (white) against ${watch.b.name} (black)` : "Game over";
+    renderWatch();
     renderCoach();
     return;
   }
 
+  renderWatch();
   if (aiVsAiRunning) {
-    uiState.textContent = `${sideName(mover)} to move`;
-    sideLabel.textContent = "Watching the computer";
+    uiState.textContent = watch ? `${watch[mover].name} to move` : `${sideName(mover)} to move`;
+    sideLabel.textContent = watch ? `Watching ${watch.w.name} (white) against ${watch.b.name} (black)` : "Watching the computer";
   } else if (aiThinking) {
     uiState.textContent = "Thinking…";
   } else {
@@ -412,6 +425,7 @@ function updateStatus() {
 // Everything that hangs on the position on the board is dropped
 function positionChanged() {
   positionToken++;
+  renderMoves();
   peek.cache.clear();
   peek.hover = null;
   clearOverlay("peek");
@@ -434,6 +448,8 @@ function humanMove(from, to) {
   const promotes = piece && piece.toLowerCase() === "p" && (to[1] === "8" || to[1] === "1");
   lastHuman = { fenBefore, uci: from + to + (promotes ? "q" : ""), plies };
   plies++;
+  watch = null;
+  recordMove(fenBefore, lastHuman.uci);
   positionChanged();
   setLastMove(from, to);
   // The reply Peek showed is the reply that is played
@@ -542,6 +558,7 @@ async function aiTurn() {
     return false;
   }
   if (played) {
+    recordMove(fenBefore, played.uci || movedBetween(fenBefore, fenNow()));
     positionChanged();
     if (played.uci) setLastMove(played.uci.slice(0, 2), played.uci.slice(2, 4));
     else setLastMove(null);
@@ -562,6 +579,8 @@ function startNewGame() {
   fullStart = 1;
   startTurn = "w";
   plies = 0;
+  moves.length = 0;
+  watch = null;
   game_over = false;
   aiVsAiRunning = false;
   lastHuman = null;
@@ -583,6 +602,8 @@ function loadPosition(fen) {
   fullStart = Math.max(1, parseInt(fields[5], 10) || 1);
   startTurn = fields[1] === "b" ? "b" : "w";
   plies = 0;
+  moves.length = 0;
+  watch = null;
   game_over = false;
   aiVsAiRunning = false;
   lastHuman = null;
@@ -604,6 +625,8 @@ function takeBack() {
   abandonAiSearch();
   game.setFEN(fen);
   plies = lastHuman.plies;
+  moves.length = plies;
+  watch = null;
   game_over = false;
   aiVsAiRunning = false;
   lastHuman = null;
@@ -621,26 +644,27 @@ function takeBack() {
 
 /* ---------- the computer plays both sides ---------- */
 
+// Each watched game has a number, so that the moves of one that was stopped
+// or replaced are not played into the next
+let watchRun = 0;
+
 function startAiVsAiMatch() {
   if (game_over || aiVsAiRunning) return;
   aiVsAiRunning = true;
+  const run = ++watchRun;
   leaveReview(true);
   coachReset();
   board.disableMoveInput();
   updateStatus();
 
+  const live = () => run === watchRun && aiVsAiRunning && !game_over;
   async function makeAiMove() {
-    if (!aiVsAiRunning || game_over) {
-      if (!game_over) board.enableMoveInput(inputHandler);
-      return;
-    }
+    if (!live()) return;
     await aiTurn();
+    if (run !== watchRun) return;
     updateStatus();
     // The next move follows after a pause
-    setTimeout(() => {
-      if (aiVsAiRunning && !game_over) makeAiMove();
-      else if (!game_over) board.enableMoveInput(inputHandler);
-    }, 1000);
+    setTimeout(() => live() && makeAiMove(), 1000);
   }
   makeAiMove();
 }
@@ -648,10 +672,120 @@ function startAiVsAiMatch() {
 function stopAiVsAiMatch() {
   if (!aiVsAiRunning) return;
   aiVsAiRunning = false;
-  if (!game_over && !aiThinking) board.enableMoveInput(inputHandler);
+  watchRun++;
+  if (!game_over && !aiThinking && !reviewing) board.enableMoveInput(inputHandler);
   updateStatus();
   prepareCoach();
 }
+
+// A new game between two characters, played by the computer
+async function startWatch(white, black) {
+  if (menu.open) menu.close();
+  const untouched = plies === 0;
+  if (!untouched && !game_over && !(await ask(`Watch ${white.name} play ${black.name}? That starts a new game.`, "Watch"))) return;
+  startNewGame();
+  watch = { w: white, b: black };
+  store.set("watch", [white.id, black.id]);
+  startAiVsAiMatch();
+}
+
+// While a game is watched, the status card names the two players and offers
+// to stop; the player's own opponent is put away
+function renderWatch() {
+  const watching = !!watch && aiVsAiRunning;
+  $("watchStop").hidden = !watching;
+  $("opponentButton").hidden = !!watch && (aiVsAiRunning || game_over);
+}
+
+/* ---------- the list of moves ---------- */
+
+// Every move of the game on the board: { fenBefore, fenAfter, uci, text, own }
+const moves = [];
+// The move being looked back at, or null when the board shows the game
+let viewing = null;
+
+function recordMove(fenBefore, uci) {
+  const pos = parseFen(fenBefore);
+  const step = uci ? applyMove(pos, uci) : null;
+  let text = step ? san(pos, uci) : "?";
+  if ((game.gameStatus().over || "").startsWith("Checkmate")) text = text.replace(/\+?$/, "#");
+  moves.push({ fenBefore, fenAfter: fenNow(), uci, text, own: !!(step && step.move.own), turn: pos.turn, number: pos.full });
+}
+
+const moveLabel = (m) => `${m.number}${m.turn === "w" ? "." : "..."} ${m.text}`;
+
+function renderMoves() {
+  const list = $("moveList");
+  const shown = viewing === null ? moves.length - 1 : viewing;
+  const items = [];
+  moves.forEach((m, i) => {
+    if (m.turn === "w" || i === 0) items.push(el("span", { class: "move-no", text: m.number + (m.turn === "w" ? "." : "...") }));
+    items.push(
+      el("button", {
+        type: "button",
+        class: "move" + (m.own ? " own" : ""),
+        text: m.text,
+        title: m.own ? "Takes a piece of its own side" : null,
+        "aria-current": i === shown ? "true" : null,
+        onclick: () => viewMove(i),
+      })
+    );
+  });
+  list.replaceChildren(...items);
+  $("movesEmpty").hidden = moves.length > 0;
+  $("copyMoves").hidden = moves.length === 0;
+  const current = list.querySelector('[aria-current="true"]');
+  if (current) list.scrollTop = Math.max(0, current.offsetTop - list.clientHeight + current.offsetHeight + 6);
+}
+
+// Shows the position after an earlier move. The game itself is not touched,
+// and a game being watched carries on meanwhile.
+function viewMove(index) {
+  if (index < 0 || index >= moves.length) return;
+  if (index === moves.length - 1) {
+    if (reviewing) leaveReview();
+    return;
+  }
+  if (reviewing) clearOverlay("review");
+  reviewing = true;
+  viewing = index;
+  const m = moves[index];
+  board.disableMoveInput();
+  clearOverlay("peek");
+  clearOverlay("coach");
+  unfadePieces();
+  setRedSquare(null);
+  board.removeMarkers(MARK.last);
+  board.setPosition(m.fenAfter, false);
+  if (m.uci) {
+    board.addMarker(MARK.last, m.uci.slice(0, 2));
+    board.addMarker(MARK.last, m.uci.slice(2, 4));
+  }
+  $("reviewText").textContent = `Looking back at ${moveLabel(m)}`;
+  reviewBar.hidden = false;
+  renderMoves();
+  renderCoach();
+}
+
+$("copyMoves").addEventListener("click", () => {
+  const text = moves.map((m, i) => (m.turn === "w" || i === 0 ? moveLabel(m) : m.text)).join(" ");
+  navigator.clipboard
+    .writeText(text)
+    .then(() => toast("Moves copied."))
+    .catch(() => toast("Copying did not work."));
+});
+
+// Left and right arrow keys step through the moves
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  if (document.querySelector("dialog[open]") || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+  if (!moves.length) return;
+  const at = viewing === null ? moves.length - 1 : viewing;
+  const next = at + (event.key === "ArrowLeft" ? -1 : 1);
+  if (next < 0 || next >= moves.length) return;
+  event.preventDefault();
+  viewMove(next);
+});
 
 /* ---------- dragging: the red square and Peek ---------- */
 
@@ -945,6 +1079,7 @@ function enterReview() {
   const said = coachUi.judgement;
   if (!said || reviewing) return;
   reviewing = true;
+  $("reviewText").textContent = "Looking back at your move.";
   board.disableMoveInput();
   clearOverlay("peek");
   clearOverlay("coach");
@@ -960,12 +1095,14 @@ function enterReview() {
 function leaveReview(silent) {
   if (!reviewing) return;
   reviewing = false;
+  viewing = null;
   clearOverlay("review");
   setRedSquare(null);
   reviewBar.hidden = true;
   if (silent) return;
   board.setPosition(fenNow(), false);
   drawLastMove();
+  renderMoves();
   if (!game_over && !aiThinking && !aiVsAiRunning) board.enableMoveInput(inputHandler);
   renderCoach();
 }
@@ -1294,14 +1431,22 @@ async function setFreePawns(on, agreed = false) {
 }
 $("pawnToggle").addEventListener("click", () => setFreePawns(!freePawns));
 
-$("aiVsAi").addEventListener("click", () => {
-  menu.close();
-  startAiVsAiMatch();
-});
+// Watch a game: any two of the cast. Ivo, who plays gambits with his own
+// pieces, against Zara, who attacks, is the pair to start with.
+const savedWatch = store.get("watch", null) || [];
+for (const [id, fallback] of [["watchWhite", "ivo"], ["watchBlack", "zara"]]) {
+  const select = $(id);
+  for (const level of LEVELS) {
+    select.append(el("optgroup", { label: level.name }, CHARACTERS.filter((c) => c.level === level.id).map((c) => el("option", { value: c.id, text: `${c.name} · ${STYLES[c.style]}` }))));
+  }
+  select.value = (characterById(savedWatch[id === "watchWhite" ? 0 : 1]) || characterById(fallback)).id;
+}
+$("aiVsAi").addEventListener("click", () => startWatch(characterById($("watchWhite").value), characterById($("watchBlack").value)));
 $("stopAiVsAi").addEventListener("click", () => {
   stopAiVsAiMatch();
   menu.close();
 });
+$("watchStop").addEventListener("click", stopAiVsAiMatch);
 
 $("copyFEN").addEventListener("click", () => {
   navigator.clipboard
@@ -1349,6 +1494,7 @@ $("makeMove").addEventListener("click", () => {
   coachUi.judgement = null;
   coachUi.praise = null;
   lastHuman = null;
+  watch = null;
   aiTurn();
 });
 
@@ -1615,4 +1761,9 @@ board.enableMoveInput(inputHandler);
 setOpponent(opponent, false);
 updateStatus();
 prepareCoach();
-if (!store.get("guideSeen", false)) openGuide();
+
+const [watchWhite, watchBlack] = (arrival.get("watch") || "").split(",").map((id) => CHARACTERS.find((c) => c.id === id));
+if (arrival.has("free") || arrival.has("watch")) history.replaceState(null, "", location.pathname);
+if (watchWhite && watchBlack) startWatch(watchWhite, watchBlack);
+else if (!store.get("guideSeen", false)) openGuide();
+if (arrival.get("free") === "1" && freePawns && !store.get("pawnGuideSeen", false) && store.get("guideSeen", false)) openGuide(PAWN_GUIDE);

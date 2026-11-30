@@ -10,7 +10,7 @@
 //
 // No page code here, so the same file runs in the test scripts.
 
-import { parseFen, applyMove } from "./coach.js?v=9";
+import { parseFen, applyMove, attacksFrom, inCheck } from "./coach.js?v=10";
 
 export const LEVELS = [
   { id: "new", name: "New to chess", text: "Still finding their feet. Good for a first game." },
@@ -28,6 +28,7 @@ export const STYLES = {
   plain: "No quirks",
   // this game's own rules
   wild: "Self-capturer",
+  gambit: "Gambit player",
   pawneater: "Pawn eater",
   opener: "Line opener",
   dancer: "Pawn dancer",
@@ -58,10 +59,13 @@ export const STYLES = {
 //   Bruno 3-7 against plain 2                 Kit   9-0 against plain 2
 //   Jules 4-6 against plain 5                 Zara  4-5 against plain 9
 //   Tariq 10-5 against plain 9 (twenty games) Ines  7-1 against plain 9
-//   Sofia 4-5 against plain 14                Ivo   5-3 against plain 14, 1-7 against plain 20
+//   Sofia 4-5 against plain 14
+//   Ivo   15-1 (8 draws) against Zara, 24 games at 0.3 s a move, taking a
+//         piece of his own twice a game, nearly always after move 10
+//         (see "the gambit player" below for how that was arrived at)
 //
 // With free pawns on (twenty games each): Otis 0-17 against plain -20, Jules
-// 10-7 against plain 5, Ivo 6-8 against plain 14 and 2-15 against plain 20.
+// 10-7 against plain 5.
 //
 // Ravi and Tariq take their own pieces on few moves (about one in twenty and
 // one in thirty that the engine would not have played). Even so, each lost to
@@ -98,8 +102,8 @@ export const CHARACTERS = [
 
   { id: "sofia", name: "Sofia", level: "master", skill: 20, style: "solid", window: 30, quick: false,
     text: "Patient and very hard to crack." },
-  { id: "ivo", name: "Ivo", level: "master", skill: 20, style: "wild", window: 150, quick: false,
-    text: "Sacrifices his own pieces to open lines, and is usually right." },
+  { id: "ivo", name: "Ivo", level: "master", skill: 20, style: "gambit", window: 250, quick: false,
+    text: "Plays gambits with his own pieces: takes one to open a line at your king, then attacks." },
   { id: "amara", name: "Amara", level: "master", skill: 20, style: "plain", quick: false,
     text: "Full strength. The best move, every time." },
 ];
@@ -128,6 +132,7 @@ function suits(style, m, freePawns) {
     // made them on a third of its moves and lost nearly every game to a
     // weaker plain player. The pawn dancer is the one for those.
     case "wild": return m.own;
+    case "gambit": return m.own;
     case "pawneater": return m.own && m.captured === "p";
     case "opener": return m.own && "rbq".includes(m.type);
     // Sideways and backward steps when the rule allows them, else pawn pushes
@@ -155,6 +160,7 @@ export function styleMove(fen, reply, character, { freePawns = false } = {}) {
   if (!chosenStep || suits(character.style, chosenStep.move, freePawns)) return null;
 
   const base = centipawns(chosen.score);
+  if (character.style === "gambit" && !gambitTime(pos, base, true)) return null;
   let pick = null;
   for (const line of reply.lines) {
     if (line.move === reply.best || line.score.mate !== undefined) continue;
@@ -162,7 +168,130 @@ export function styleMove(fen, reply, character, { freePawns = false } = {}) {
     if (gap > character.window) continue;
     const step = applyMove(pos, line.move);
     if (!step || !suits(character.style, step.move, freePawns)) continue;
+    if (character.style === "gambit") {
+      // A blow may cost up to his whole window, whatever the piece; a quiet
+      // self-capture must give part of the piece back (GAMBIT_RETURN)
+      line.strikes = pos.full >= GAMBIT_BLOW_FROM && strikes(pos, step);
+      if (!gambitTime(pos, base, line.strikes)) continue;
+      if (!line.strikes && gap > POINTS[step.move.captured] * 100 * (1 - GAMBIT_RETURN)) continue;
+      // Not if the engine expects the piece to step straight back
+      if (line.pv[2] === step.move.to + step.move.from) continue;
+      // A blow is preferred to a quiet self-capture
+      if (pick && !!pick.strikes !== line.strikes) {
+        if (line.strikes) pick = line;
+        continue;
+      }
+    }
     if (!pick || centipawns(line.score) > centipawns(pick.score)) pick = line;
   }
   return pick ? { best: pick.move, pv: pick.pv, score: pick.score, instead: reply.best } : null;
+}
+
+/* ---------- the gambit player ---------- */
+
+// A gambit gives up material early for open lines and the attack. The gambit
+// player's material is a piece of his own: he takes it himself. He does so
+// while there is still an attack to be had and he has not already paid for
+// one, and never from a worse position.
+const POINTS = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+const GAMBIT_PIECES = 6; // of the 14 knights, bishops, rooks and queens
+// For a quiet self-capture and for a blow: the points he may already be
+// behind, and the lowest score of the engine's (in centipawns) he does it from
+const GAMBIT_DEBT = [2, 4];
+const GAMBIT_FLOOR = [-60, -120];
+const GAMBIT_BLOW_FROM = 8; // no blows before this move: there is nothing to hit yet
+// How much of the piece he takes must come back as position, by the engine's
+// score. This is the dial for how wild he is. In 24 games each against Zara,
+// with one value for every self-capture:
+//   0    2.8 self-captures a game, 12-6 with 6 draws. Many were for nothing:
+//        22 of the 67 were a rook taking a pawn, often to step back next move.
+//   0.3  1.3 a game, 19-1 with 4 draws
+//   0.5  0.6 a game, 21-0 with 3 draws: hardly a gambit player any more
+// So a quiet self-capture must give back a third, and one that strikes at
+// once (see strikes()) may cost up to his whole window. With "strikes" taken
+// loosely (any new attack on an enemy piece, from move one) he was back to
+// eating pawns in the opening: 25 of 65 self-captures in the first five moves,
+// and 7-2 with 15 draws. As it is now: 2.0 a game, one of 47 in the first
+// five moves, 15-1 with 8 draws.
+const GAMBIT_RETURN = 0.3;
+
+// Does a self-capture strike at once? It gives check, or from its new square
+// the piece attacks the enemy queen or a rook, or a square beside the enemy
+// king, that it did not attack before. The king himself strikes nothing.
+function strikes(pos, step) {
+  const m = step.move;
+  if (m.type === "k") return false;
+  if (m.check) return true;
+  const theirs = (pc) => (pc === pc.toUpperCase() ? "w" : "b") !== m.color;
+  const before = new Set(attacksFrom(pos, m.from));
+  let king = null;
+  for (const sq in step.pos.squares) if (step.pos.squares[sq] === (m.color === "w" ? "k" : "K")) king = sq;
+  for (const sq of attacksFrom(step.pos, m.to)) {
+    if (before.has(sq)) continue;
+    const pc = step.pos.squares[sq];
+    if (pc && theirs(pc) && "qr".includes(pc.toLowerCase())) return true;
+    if (king && Math.abs(sq.charCodeAt(0) - king.charCodeAt(0)) <= 1 && Math.abs(+sq[1] - +king[1]) <= 1) return true;
+  }
+  return false;
+}
+
+function gambitTime(pos, base, blow = false) {
+  let pieces = 0;
+  let lead = 0;
+  for (const sq in pos.squares) {
+    const pc = pos.squares[sq];
+    const type = pc.toLowerCase();
+    if (type !== "p" && type !== "k") pieces++;
+    lead += POINTS[type] * ((pc === pc.toUpperCase() ? "w" : "b") === pos.turn ? 1 : -1);
+  }
+  return pieces >= GAMBIT_PIECES && lead >= -GAMBIT_DEBT[+blow] && base >= GAMBIT_FLOOR[+blow];
+}
+
+// The legal moves in a position that take a piece of the mover's own side
+export function selfCaptureMoves(fen) {
+  const pos = parseFen(fen);
+  const mine = (pc) => (pc === pc.toUpperCase() ? "w" : "b") === pos.turn;
+  const out = [];
+  for (const from in pos.squares) {
+    const piece = pos.squares[from];
+    if (!mine(piece)) continue;
+    for (const to of attacksFrom(pos, from)) {
+      const target = pos.squares[to];
+      if (!target || !mine(target) || target.toLowerCase() === "k") continue;
+      const promotes = piece.toLowerCase() === "p" && (to[1] === "8" || to[1] === "1");
+      const uci = from + to + (promotes ? "q" : "");
+      const step = applyMove(pos, uci);
+      // Not if it leaves his own king in check
+      if (step && !inCheck(step.pos, pos.turn)) out.push(uci);
+    }
+  }
+  return out;
+}
+
+// Chooses a character's move. 'analyse(fen, limits)' asks the engine and
+// resolves to its reply (see js/engine/worker.js). Resolves to the reply to
+// play: { best, pv, score } and, when the quirk changed the move, 'instead'.
+//
+// The engine's list of candidates is its best few moves, and taking a piece
+// of one's own is seldom among them. So the gambit player has the engine look
+// at his self-captures on their own, with part of the thinking time, to learn
+// what each is really worth.
+export async function chooseMove(fen, character, analyse, { freePawns = false, movetime = 1000 } = {}) {
+  const limits = { skill: character.skill, multipv: candidatesFor(character) };
+  if (character.style !== "gambit") {
+    const reply = await analyse(fen, { ...limits, movetime });
+    return styleMove(fen, reply, character, { freePawns }) || reply;
+  }
+
+  const pos = parseFen(fen);
+  const own = gambitTime(pos, 0, true) ? selfCaptureMoves(fen) : [];
+  const reply = await analyse(fen, { ...limits, movetime: own.length ? Math.round(movetime * 0.6) : movetime });
+  const chosen = reply && reply.lines && reply.lines.find((l) => l.move === reply.best);
+  if (!own.length || !chosen || chosen.score.mate !== undefined || !gambitTime(pos, centipawns(chosen.score), true)) return reply;
+  const unseen = own.filter((uci) => !reply.lines.some((l) => l.move === uci));
+  if (unseen.length) {
+    const extra = await analyse(fen, { skill: 20, multipv: Math.min(4, unseen.length), movetime: Math.round(movetime * 0.4), searchmoves: unseen });
+    if (extra && extra.lines) reply.lines.push(...extra.lines.filter((l) => l.move && unseen.includes(l.move)));
+  }
+  return styleMove(fen, reply, character, { freePawns }) || reply;
 }

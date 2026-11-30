@@ -18,7 +18,7 @@ if (!/^\d+$/.test(version || "")) {
   process.exit(1);
 }
 const root = path.join(__dirname, "..");
-for (const file of ["index.html", "js/main.js", "js/characters.js", "js/strong-engine.js", "js/engine/worker.js"]) {
+for (const file of ["index.html", "play.html", "js/landing.js", "js/main.js", "js/characters.js", "js/strong-engine.js", "js/engine/worker.js"]) {
   const full = path.join(root, file);
   const before = fs.readFileSync(full, "utf8");
   const after = before.replace(/\?v=\d+/g, "?v=" + version);

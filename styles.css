@@ -67,7 +67,7 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   gap: 16px;
 }
 
-.brand { display: flex; align-items: center; gap: 14px; }
+.brand { display: flex; align-items: center; gap: 14px; color: inherit; text-decoration: none; }
 
 .logo {
   width: 52px;
@@ -233,6 +233,50 @@ h1 {
   padding: 10px 12px 10px 16px;
   font-size: 15px;
 }
+
+/* ---------- the list of moves, under the board ---------- */
+
+.moves-strip {
+  background: var(--card);
+  border: 3px solid var(--ink);
+  border-radius: 16px;
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.moves-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.moves-head h2 { font-family: var(--display); font-weight: 600; font-size: 18px; }
+.moves-head .link { font-size: 15px; }
+/* Three lines of moves; the rest scrolls */
+.moves {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 2px;
+  max-height: 104px;
+  overflow-y: auto;
+  font-size: 16px;
+  line-height: 1.2;
+}
+.moves:empty { display: none; }
+.move-no { color: var(--ink-soft); font-weight: 700; padding: 0 2px 0 8px; }
+.move-no:first-child { padding-left: 0; }
+.move {
+  font-family: var(--body);
+  font-weight: 700;
+  background: none;
+  border: 2px solid transparent;
+  border-radius: 9px;
+  padding: 3px 7px;
+  cursor: pointer;
+}
+.move:hover { background: var(--sand); }
+.move[aria-current="true"] { background: var(--yellow); border-color: var(--ink); }
+/* A move that takes a piece of its own side, like the red square on the board */
+.move.own { border: 2px dashed var(--red); color: #B03A28; }
+.move.own[aria-current="true"] { border-style: solid; border-color: var(--ink); color: var(--ink); background: #F5A99C; }
 
 /* ---------- cards ---------- */
 
@@ -548,6 +592,19 @@ dialog::backdrop { background: rgba(35, 40, 56, 0.45); }
 .menu-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .menu-pair { display: flex; gap: 12px; }
 .menu-pair .btn { flex: 1; font-size: 17px; height: 50px; box-shadow: 0 4px 0 var(--ink); }
+.menu-pair label { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 16px; }
+.menu-pair select {
+  width: 100%;
+  height: 46px;
+  padding: 0 8px;
+  font: 700 15px var(--body);
+  color: var(--ink);
+  background: var(--paper);
+  border: 3px solid var(--ink);
+  border-radius: 12px;
+}
+#watchStop { flex: 1 1 100%; margin-top: 8px; }
+#watchStop[hidden], .opponent-chip[hidden] { display: none; }
 .menu .btn.wide { font-size: 17px; height: auto; min-height: 50px; padding: 8px 14px; box-shadow: 0 4px 0 var(--ink); }
 .muted { font-size: 15px; color: var(--ink-soft); }
 .muted.block { display: block; }

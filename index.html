@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Self-Capture Chess: chess where you can capture your own pieces</title>
-    <meta name="description" content="Play Self-Capture Chess free in your browser: normal chess, except you may capture your own pieces. Play fifteen computer opponents across five levels, each with their own quirks, with a coach that explains the moves. No sign-up." />
+    <meta name="description" content="Chess with one new rule: you may capture your own pieces. Old checkmates stop working. Fifteen computer opponents and a coach that explains the moves, free in your browser." />
     <link rel="canonical" href="https://fairchess.com/" />
     <meta name="theme-color" content="#FBF4E4" />
 
@@ -46,6 +46,18 @@
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
       }
     </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+          { "@type": "Question", "name": "Is checkmate the same?", "acceptedAnswer": { "@type": "Answer", "text": "Same aim, fewer mates. A king hemmed in by his own pieces takes one, unless that square is attacked." } },
+          { "@type": "Question", "name": "Who is the computer?", "acceptedAnswer": { "@type": "Answer", "text": "Fairy-Stockfish, an open-source engine, taught both rules. It runs in your browser." } },
+          { "@type": "Question", "name": "Can I play a friend?", "acceptedAnswer": { "@type": "Answer", "text": "Not yet. You play the computer, or watch two opponents play each other." } },
+          { "@type": "Question", "name": "Does it cost anything?", "acceptedAnswer": { "@type": "Answer", "text": "No, and there is no account to make." } }
+        ]
+      }
+    </script>
 
     <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-1M4K1B9WWW"></script>
@@ -61,277 +73,155 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@500;700&display=swap" rel="stylesheet">
 
-    <link rel="stylesheet" href="assets/styles/cm-chessboard.css" />
-    <link rel="stylesheet" href="styles.css?v=9" />
+    <link rel="stylesheet" href="styles.css?v=10" />
+    <link rel="stylesheet" href="landing.css?v=10" />
   </head>
-  <body>
-    <div class="page">
-      <header class="topbar">
-        <div class="brand">
-          <span class="logo"><img src="assets/images/pieces/wn.svg" alt="" /></span>
-          <h1>Self-Capture Chess</h1>
-        </div>
-        <div class="topbar-actions">
-          <button type="button" class="round-btn" id="soundToggle" aria-pressed="true" aria-label="Move sounds">
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path class="on-only" d="M16.5 9a4 4 0 0 1 0 6"></path><path class="off-only" d="M16 9l5 6M21 9l-5 6"></path></svg>
-          </button>
-          <button type="button" class="round-btn" id="musicToggle" aria-pressed="false" aria-label="Calm background music">
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l10-2v13"></path><circle cx="6.5" cy="18" r="2.5"></circle><circle cx="16.5" cy="16" r="2.5"></circle><path class="off-only" d="M3 3l18 18"></path></svg>
-          </button>
-          <button type="button" class="pill-btn" id="menuOpen" aria-haspopup="dialog">
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
-            <span class="label">Menu</span>
-          </button>
-        </div>
-      </header>
+  <body class="landing">
+    <header class="land-top">
+      <a class="brand" href="./">
+        <span class="logo"><img src="assets/images/pieces/wn.svg" alt="" /></span>
+        <span class="brand-name">Self-Capture Chess</span>
+      </a>
+      <a class="btn btn-primary play-small" href="play.html">Play</a>
+    </header>
 
-      <main class="layout">
-        <div class="board-column">
-          <div class="board-container" id="boardContainer">
-            <div id="board"></div>
-            <div class="board-overlay" id="boardOverlay" aria-hidden="true"></div>
+    <main>
+      <!-- The first screen. The board on the right is the place for the film. -->
+      <section class="hero">
+        <div class="hero-words">
+          <h1>Chess, where you can capture your own pieces.</h1>
+          <p class="lead">One new rule. Old checkmates stop working.</p>
+          <div class="hero-go">
+            <a class="btn btn-primary play-big" href="play.html">
+              <svg viewBox="0 0 24 24" aria-hidden="true" width="24" height="24" fill="currentColor"><path d="M8 5l11 7-11 7V5z"></path></svg>
+              Play now
+            </a>
+            <a class="link" href="#rule">How it works</a>
           </div>
-          <div class="review-bar" id="reviewBar" hidden>
-            <span id="reviewText">Looking back at your move.</span>
-            <button type="button" class="chip" id="reviewBack">Back to the game</button>
-          </div>
+          <p class="hero-note">Free, in your browser. No sign-up.</p>
         </div>
-
-        <div class="side-column">
-          <section class="card status-card" aria-live="polite">
-            <p class="status-text" id="uiState">Your move</p>
-            <p class="status-side" id="sideLabel">You play white</p>
-            <button type="button" class="opponent-chip" id="opponentButton" aria-haspopup="dialog">
-              <span class="avatar" id="opponentAvatar"></span>
-              <span class="opponent-words"><span class="opponent-name" id="opponentName"></span><span class="opponent-versus" id="opponentLevel"></span></span>
-              <span class="opponent-change">Change</span>
-            </button>
-          </section>
-
-          <section class="card coach-card" id="coachCard" aria-labelledby="coachTitle">
-            <div class="coach-head">
-              <span class="coach-avatar"><img src="assets/images/pieces/wn.svg" alt="" /></span>
-              <h2 id="coachTitle">Coach</h2>
-              <span class="pill" id="coachPill" hidden></span>
-            </div>
-            <div id="coachBody" aria-live="polite"></div>
-          </section>
-
-          <section class="card peek-card">
-            <div>
-              <p class="peek-title" id="peekLabel">
-                <svg viewBox="0 0 24 24" aria-hidden="true" width="24" height="24" fill="none" stroke="#2F6FD0" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>
-                Peek
-              </p>
-              <p class="peek-help">See the reply before you let go.</p>
-            </div>
-            <button type="button" class="switch switch-peek" id="peekButton" role="switch" aria-checked="false" aria-labelledby="peekLabel"><span></span></button>
-          </section>
-
-          <div class="reminder">
-            <span class="swatch" aria-hidden="true"></span>
-            <p>A red square means you are capturing your own piece. <button type="button" class="link" id="showGuide">Show me how</button></p>
-          </div>
-
-          <div class="actions">
-            <button type="button" class="btn btn-primary" id="reset">
-              <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.6-5.9"></path><path d="M4 4v5h5"></path></svg>
-              New game
-            </button>
-            <button type="button" class="btn" id="flipBoard">
-              <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"></path></svg>
-              Flip
-            </button>
-            <button type="button" class="btn" id="makeMove">
-              <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"></path></svg>
-              Move for me
-            </button>
-          </div>
-        </div>
-      </main>
-
-      <noscript><p class="about">Self-Capture Chess runs in your browser and needs JavaScript switched on.</p></noscript>
-
-      <section class="about" aria-labelledby="aboutTitle">
-        <h2 id="aboutTitle">What is Self-Capture Chess?</h2>
-        <p>Self-Capture Chess is chess with one extra rule: you may capture your own pieces. A piece takes one of its own side the same way it takes an enemy piece. Only the king can never be captured.</p>
-        <p>That one rule changes a lot. A piece that stands in your way can be removed. A trapped piece can take its way out. A king boxed in by its own pawns can capture one and escape, so many checkmates of normal chess are not checkmate here.</p>
-        <h3>What you can do here</h3>
-        <ul>
-          <li><strong>Play the computer.</strong> There are fifteen opponents in five levels, from people new to chess to masters, each with their own quirks. Every level has someone who takes their own pieces, each in a different way, and one opponent is made for the free pawn rule. Everything runs in your browser, with no sign-up and nothing to install.</li>
-          <li><strong>Ask the coach.</strong> It speaks up when a move matters, explains the computer's moves, and shows a better move when you want one.</li>
-          <li><strong>Peek</strong> at the computer's reply before you let go of a piece.</li>
-          <li><strong>Try free pawns</strong>, an optional rule where pawns may also step sideways and backwards.</li>
-        </ul>
+        <figure class="stage" id="stage" aria-label="Two short examples of the rule, played on a board">
+          <div class="demo-board" id="heroBoard"></div>
+          <figcaption class="stage-caption" id="heroCaption" aria-live="off">A back-rank check.</figcaption>
+        </figure>
       </section>
 
-      <footer class="footer">
-        <span>© 2023 Self-Capture Chess</span>
-        <span>Computer opponent: Fairy-Stockfish, GPL-3.0 (<a href="js/engine/SOURCE.md">source</a>)</span>
-        <span>Pieces: Staunty, from lichess (<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>)</span>
-      </footer>
+      <section class="band" id="rule" aria-labelledby="ruleTitle">
+        <p class="kicker">Why self-capture?</p>
+        <h2 id="ruleTitle">In the old days, a king was never blocked by his own soldier.</h2>
+        <p class="band-lead">In chess your own pieces can wall you in. Here any piece may take one of its own. Only the king is safe.</p>
+        <div class="trio">
+          <article class="tile">
+            <div class="demo-board small" data-diagram="buried" aria-hidden="true"></div>
+            <h3>Dig a piece out</h3>
+            <p>In chess this bishop is buried behind its own pawns. Here it takes one and is out.</p>
+          </article>
+          <article class="tile">
+            <div class="demo-board small" data-diagram="escape" aria-hidden="true"></div>
+            <h3>Leave the corner</h3>
+            <p>Checkmate in chess. Here the king takes his own pawn and walks.</p>
+          </article>
+          <article class="tile tile-person">
+            <span class="avatar huge"><img src="assets/images/people/ivo.svg" alt="" /></span>
+            <h3>Pay to attack</h3>
+            <p>It costs a piece and buys a move. Ivo plays whole gambits this way.</p>
+            <a class="btn btn-sand" href="play.html?watch=ivo,zara">Watch Ivo play Zara</a>
+          </article>
+        </div>
+      </section>
+
+      <section class="band split" id="free-pawns" aria-labelledby="pawnTitle">
+        <div class="split-words">
+          <p class="kicker">Why free pawns?</p>
+          <h2 id="pawnTitle">A soldier can step sideways, or back.</h2>
+          <p class="band-lead">An optional rule gives the pawn the same.</p>
+          <ul class="points">
+            <li><strong>One square sideways or back</strong>, onto an empty square.</li>
+            <li>Captures stay <strong>diagonal and forward</strong>.</li>
+            <li>Back on its second rank, it may jump two again.</li>
+          </ul>
+          <p>Blocked pawns walk round each other, and a pawn can come home to defend.</p>
+          <div class="hero-go">
+            <a class="btn btn-primary" href="play.html?free=1">Play with free pawns</a>
+            <span class="muted">Also in Menu, under Rules.</span>
+          </div>
+        </div>
+        <figure class="split-figure">
+          <div class="demo-board medium" data-diagram="pawn" aria-hidden="true"></div>
+          <figcaption class="legend">
+            <span><i class="key key-step"></i>may step here</span>
+            <span><i class="key key-take"></i>captures here</span>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="band" id="opponents" aria-labelledby="castTitle">
+        <p class="kicker">Who you play</p>
+        <h2 id="castTitle">Fifteen opponents, five levels</h2>
+        <p class="band-lead">Each has a quirk. Every level has one who takes their own pieces.</p>
+        <div class="land-cast" id="landCast"></div>
+      </section>
+
+      <section class="band" id="help" aria-labelledby="helpTitle">
+        <p class="kicker">Help while you play</p>
+        <h2 id="helpTitle">A coach, a peek, the moves</h2>
+        <div class="trio">
+          <article class="tile">
+            <span class="tile-icon"><img src="assets/images/pieces/wn.svg" alt="" /></span>
+            <h3>The coach</h3>
+            <p>Speaks up when a move matters, and shows a better one if you ask.</p>
+          </article>
+          <article class="tile">
+            <span class="tile-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true" width="34" height="34" fill="none" stroke="#2F6FD0" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            </span>
+            <h3>Peek</h3>
+            <p>See the reply before you let go of the piece.</p>
+          </article>
+          <article class="tile">
+            <span class="tile-icon tile-moves"><b>12.</b> Rxf2 <i>Qh4</i></span>
+            <h3>The moves</h3>
+            <p>Listed under the board, self-captures in red. Click one to go back to it.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="band narrow" id="questions" aria-labelledby="faqTitle">
+        <p class="kicker">Questions</p>
+        <h2 id="faqTitle">Good to know</h2>
+        <dl class="faq">
+          <dt>Is checkmate the same?</dt>
+          <dd>Same aim, fewer mates. A king hemmed in by his own pieces takes one, unless that square is attacked.</dd>
+          <dt>Who is the computer?</dt>
+          <dd>Fairy-Stockfish, an open-source engine, taught both rules. It runs in your browser.</dd>
+          <dt>Can I play a friend?</dt>
+          <dd>Not yet. You play the computer, or watch two opponents play each other.</dd>
+          <dt>Does it cost anything?</dt>
+          <dd>No, and there is no account to make.</dd>
+        </dl>
+      </section>
+
+      <section class="again">
+        <span class="logo big"><img src="assets/images/pieces/wn.svg" alt="" /></span>
+        <h2>Take one of your own.</h2>
+        <a class="btn btn-primary play-big" href="play.html">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="24" height="24" fill="currentColor"><path d="M8 5l11 7-11 7V5z"></path></svg>
+          Play now
+        </a>
+      </section>
+    </main>
+
+    <footer class="footer land-foot">
+      <span>© 2023 Self-Capture Chess</span>
+      <span>Computer opponent: Fairy-Stockfish, GPL-3.0 (<a href="js/engine/SOURCE.md">source</a>)</span>
+      <span>Pieces: Staunty, from lichess (<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>)</span>
+    </footer>
+
+    <!-- Play, always in reach once the first screen has scrolled by -->
+    <div class="play-bar" id="playBar" aria-hidden="true">
+      <a class="btn btn-primary" href="play.html" tabindex="-1">Play now</a>
     </div>
 
-    <!-- Menu: everything that is not needed on every move -->
-    <dialog class="menu" id="menu" aria-labelledby="menuTitle">
-      <div class="menu-head">
-        <h2 id="menuTitle">Menu</h2>
-        <button type="button" class="round-btn small" id="menuClose" aria-label="Close menu">
-          <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
-        </button>
-      </div>
-
-      <section class="menu-section">
-        <h3>Opponent</h3>
-        <p class="muted" id="opponentSummary"></p>
-        <button type="button" class="btn btn-sand wide" id="opponentMenuButton">Choose your opponent</button>
-      </section>
-
-      <section class="menu-section">
-        <h3>Coach</h3>
-        <div class="menu-row">
-          <span id="coachSwitchLabel">Comment on my moves</span>
-          <button type="button" class="switch" id="coachToggle" role="switch" aria-checked="true" aria-labelledby="coachSwitchLabel"><span></span></button>
-        </div>
-      </section>
-
-      <section class="menu-section">
-        <h3>Rules</h3>
-        <div class="menu-row">
-          <span>
-            <span id="pawnSwitchLabel">Free pawns</span>
-            <span class="muted block">Pawns may also step sideways and back.</span>
-          </span>
-          <button type="button" class="switch" id="pawnToggle" role="switch" aria-checked="false" aria-labelledby="pawnSwitchLabel"><span></span></button>
-        </div>
-        <button type="button" class="link left" id="showPawnGuide">Show me how free pawns move</button>
-      </section>
-
-      <section class="menu-section">
-        <h3>Watch a game</h3>
-        <p class="muted">The computer plays both sides.</p>
-        <div class="menu-pair">
-          <button type="button" class="btn btn-green" id="aiVsAi">
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M8 5l11 7-11 7V5z"></path></svg>
-            Start
-          </button>
-          <button type="button" class="btn btn-sand" id="stopAiVsAi">
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>
-            Stop
-          </button>
-        </div>
-      </section>
-
-      <section class="menu-section">
-        <h3 id="thinkLabel">Thinking time</h3>
-        <div class="segmented" id="thinkingTime" role="group" aria-labelledby="thinkLabel">
-          <button type="button" data-seconds="1" aria-pressed="true">1 s</button>
-          <button type="button" data-seconds="3" aria-pressed="false">3 s</button>
-          <button type="button" data-seconds="5" aria-pressed="false">5 s</button>
-          <button type="button" data-seconds="10" aria-pressed="false">10 s</button>
-        </div>
-        <p class="muted">Used by Advanced and Master opponents. The others always answer quickly.</p>
-      </section>
-
-      <section class="menu-section">
-        <h3>Share</h3>
-        <button type="button" class="btn btn-sand wide" id="shareButton">
-          <svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"></path></svg>
-          Download a picture of the board
-        </button>
-      </section>
-
-      <section class="menu-section">
-        <label class="menu-label" for="fen">Position code (FEN)</label>
-        <input type="text" id="fen" spellcheck="false" autocomplete="off" />
-        <div class="menu-pair">
-          <button type="button" class="btn btn-sand" id="copyFEN">
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path></svg>
-            Copy
-          </button>
-          <button type="button" class="btn btn-sand" id="setFEN">Load</button>
-        </div>
-      </section>
-
-      <section class="menu-section">
-        <h3>Sound</h3>
-        <div class="menu-row">
-          <span id="fxLabel">Move sounds</span>
-          <button type="button" class="switch" id="soundSwitch" role="switch" aria-checked="true" aria-labelledby="fxLabel"><span></span></button>
-        </div>
-        <div class="menu-row">
-          <span id="musicLabel">Calm background music</span>
-          <button type="button" class="switch" id="musicSwitch" role="switch" aria-checked="false" aria-labelledby="musicLabel"><span></span></button>
-        </div>
-      </section>
-
-      <section class="menu-about">
-        <h3>How it is different</h3>
-        <p>Normal chess rules, plus one: you may capture your own pieces. Only the king is safe.</p>
-        <button type="button" class="link" id="showGuideMenu">Show the three-step guide again</button>
-      </section>
-    </dialog>
-
-    <!-- The opponents: a strength and a style each -->
-    <dialog class="sheet cast-sheet" id="opponentDialog" aria-labelledby="opponentTitle">
-      <div class="menu-head">
-        <h2 id="opponentTitle">Choose your opponent</h2>
-        <button type="button" class="round-btn small" id="opponentClose" aria-label="Close">
-          <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
-        </button>
-      </div>
-      <p class="muted">Five levels, three people in each. Everyone has their own way of playing.</p>
-      <div class="cast-levels" id="castList"></div>
-    </dialog>
-
-    <!-- First visit: three-step guide -->
-    <dialog class="guide" id="guide" aria-labelledby="guideTitle">
-      <div class="guide-top">
-        <p class="guide-kicker">How this chess is different</p>
-        <p class="guide-count" id="guideCount">Step 1 of 3</p>
-      </div>
-      <div class="guide-body">
-        <div class="mini-board" id="guideBoard" aria-hidden="true"></div>
-        <div class="guide-text" id="guideText"></div>
-      </div>
-      <div class="guide-bottom">
-        <button type="button" class="link" id="guideSkip">Skip</button>
-        <div class="guide-dots" id="guideDots" aria-hidden="true"></div>
-        <div class="guide-nav">
-          <button type="button" class="btn" id="guideBack">Back</button>
-          <button type="button" class="btn btn-primary" id="guideNext">Next</button>
-        </div>
-      </div>
-    </dialog>
-
-    <!-- Picture of the board -->
-    <dialog class="sheet" id="shareModal" aria-labelledby="shareModalLabel">
-      <div class="menu-head">
-        <h2 id="shareModalLabel">Picture of the board</h2>
-        <button type="button" class="round-btn small" id="shareClose" aria-label="Close">
-          <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
-        </button>
-      </div>
-      <div id="boardImageContainer"><canvas id="boardCanvas"></canvas></div>
-      <button type="button" class="btn btn-primary wide" id="downloadImage">
-        <svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"></path></svg>
-        Download
-      </button>
-    </dialog>
-
-    <!-- Yes / no question -->
-    <dialog class="sheet small" id="confirmDialog" aria-labelledby="confirmText">
-      <p id="confirmText"></p>
-      <div class="menu-pair">
-        <button type="button" class="btn" id="confirmNo">Keep playing</button>
-        <button type="button" class="btn btn-primary" id="confirmYes">New game</button>
-      </div>
-    </dialog>
-
-    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-
-    <!-- The ?v= number changes with each release, so that browsers fetch the new files together -->
-    <script src="js/selfcapture.js?v=9"></script>
-    <script type="module" src="js/main.js?v=9"></script>
+    <script type="module" src="js/landing.js?v=10"></script>
   </body>
 </html>

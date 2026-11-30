@@ -2,7 +2,7 @@
   "name": "Self-Capture Chess",
   "short_name": "Self-Capture",
   "description": "Chess where you can capture your own pieces.",
-  "start_url": "/",
+  "start_url": "/play.html",
   "display": "standalone",
   "background_color": "#FBF4E4",
   "theme_color": "#FBF4E4",
