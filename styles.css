@@ -22,6 +22,11 @@
 
 html, body { margin: 0; }
 
+/* Room for the page's scrollbar is kept even when there is none. Without
+   this the page gets narrower each time the coach's card grows past the
+   bottom of the window, and the board changes size with it. */
+html { scrollbar-gutter: stable; }
+
 body {
   background: var(--paper);
   color: var(--ink);
