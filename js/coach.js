@@ -146,7 +146,9 @@ export function applyMove(pos, uci) {
     const rookTo = (castle === "k" ? "f" : "d") + rank;
     squares[rookTo] = squares[rookFrom];
     delete squares[rookFrom];
-  } else if (type === "p" && fileOf(from) !== fileOf(to) && !capturedPiece) {
+  } else if (type === "p" && fileOf(from) !== fileOf(to) && rankOf(from) !== rankOf(to) && !capturedPiece) {
+    // A diagonal pawn move to an empty square. (A sideways step, which the
+    // free pawn rule allows, stays on its rank and takes nothing.)
     enPassant = true;
     capturedSq = to[0] + from[1];
     capturedPiece = squares[capturedSq] || null;
@@ -168,6 +170,13 @@ export function applyMove(pos, uci) {
     if (sq === "h8") drop("k");
   }
   const doublePush = type === "p" && Math.abs(rankOf(to) - rankOf(from)) === 2;
+  // A pawn step that normal chess does not have: sideways or backwards
+  let freeStep = null;
+  if (type === "p" && !capturedPiece) {
+    const forward = (rankOf(to) - rankOf(from)) * (color === "w" ? 1 : -1);
+    if (forward === 0) freeStep = "sideways";
+    else if (forward < 0) freeStep = "back";
+  }
   const next = {
     squares,
     turn: other(color),
@@ -182,7 +191,7 @@ export function applyMove(pos, uci) {
     capturedColor: capturedPiece ? colorOf(capturedPiece) : null,
     capturedSq,
     own: !!capturedPiece && colorOf(capturedPiece) === color,
-    castle, enPassant, promotion: promo,
+    castle, enPassant, promotion: promo, freeStep,
     check: inCheck(next, other(color)),
   };
   return { pos: next, move };
@@ -197,6 +206,7 @@ export function san(pos, uci) {
   const m = step.move;
   let text;
   if (m.castle) text = m.castle === "k" ? "O-O" : "O-O-O";
+  else if (m.freeStep) text = m.from + "-" + m.to;
   else if (m.type === "p") {
     text = (m.captured ? m.from[0] + "x" : "") + m.to + (m.promotion ? "=" + m.promotion.toUpperCase() : "");
   } else {
@@ -230,10 +240,11 @@ export function lineText(pos, pv, plies = 6) {
   return parts.join(" ");
 }
 
-// "bishop takes c2", "pawn to d6", "castling"
+// "bishop takes c2", "pawn to d6", "pawn sideways to d4", "castling"
 export function phrase(m) {
   if (m.castle) return "castling";
   if (m.captured) return `${NAMES[m.type]} takes ${m.to}`;
+  if (m.freeStep) return `pawn ${m.freeStep} to ${m.to}`;
   return `${NAMES[m.type]} to ${m.to}`;
 }
 
@@ -510,7 +521,7 @@ export function explainJudgement(j) {
     habit = "Before you move, look at every check and capture you have. Captures of your own pieces count too.";
   } else {
     cause = "positional";
-    if (settle(mine.lost, mine.won).lost.length) {
+    if (mine.net < 0 && settle(mine.lost, mine.won).lost.length) {
       problem.push("You lose material in every line here. This one leaves you a little worse off than the best one.");
       habit = "When you have to give something up, give up as little as you can.";
     } else {
@@ -549,13 +560,18 @@ export function explainJudgement(j) {
     betterText.push(`It wins ${listPieces(s.won)}${s.lost.length ? " for " + listPieces(s.lost) : ""}.`);
   }
 
+  // Giving away material for nothing is never just an inaccuracy, even when
+  // the engine's score moves little
+  let grade = j.grade;
+  if (grade === "inaccuracy" && (cause === "material" || cause === "missed-win" || cause === "mated" || cause === "missed-mate")) grade = "mistake";
+
   const headline = played.castle
-    ? `Castling here is ${GRADE_WORDS[j.grade]}.`
-    : `${capitalize(phrase(played))} is ${GRADE_WORDS[j.grade]}.`;
+    ? `Castling here is ${GRADE_WORDS[grade]}.`
+    : `${capitalize(phrase(played))} is ${GRADE_WORDS[grade]}.`;
 
   return {
-    grade: j.grade,
-    pill: PILL[j.grade],
+    grade,
+    pill: PILL[grade],
     cause,
     headline,
     idea: ideaOf(pos, playedStep, me),
@@ -603,6 +619,7 @@ export function explainReply(fen, pv, score) {
   if (m.castle) sentences.push(`Castling tucks the king away and brings a rook towards the middle.`);
   else if (m.own) sentences.push(`The ${piece} took its own ${NAMES[m.captured]} on ${m.capturedSq}. In this game that is allowed.`);
   else if (m.captured) sentences.push(`The ${piece} took your ${NAMES[m.captured]} on ${m.capturedSq}.`);
+  else if (m.freeStep) sentences.push(`The pawn stepped ${m.freeStep === "back" ? "backwards" : "sideways"}. With free pawns that is allowed.`);
   if (m.check) sentences.push("It gives check.");
 
   // A piece of yours that is attacked now and was not before

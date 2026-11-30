@@ -91,15 +91,23 @@ let musicOn = false;
 // itself if the strong engine can not be loaded.
 const game = new engine();
 
+// The optional rule: pawns may also step sideways and backwards
+// (A browser may still hold an older copy of the rules file for a few minutes
+// after an update; the rule is then unavailable until the page is reloaded.)
+const canFreePawns = typeof game.setFreePawns === "function";
+let freePawns = canFreePawns && store.get("freePawns", false);
+if (canFreePawns) game.setFreePawns(freePawns);
+const variantName = () => (freePawns ? "selfcapture-freepawns" : "selfcapture");
+
 // The computer opponent: the strong engine in a web worker. Peek asks it too.
-const strongEngine = new StrongEngine("selfcapture");
+const strongEngine = new StrongEngine(variantName());
 
 // The coach has an engine of its own, so that it never keeps the opponent waiting
 let coachEngine = null;
 let coach = null;
 function getCoach() {
   if (!coach) {
-    coachEngine = new StrongEngine("selfcapture", { hash: 16 });
+    coachEngine = new StrongEngine(variantName(), { hash: 16 });
     coach = new Coach(coachEngine);
   }
   return coach;
@@ -314,7 +322,7 @@ function updateStatus() {
   } else {
     humanSide = mover;
     uiState.textContent = status.check ? "Check! Your move" : "Your move";
-    sideLabel.textContent = `You play ${status.sideToMove}`;
+    sideLabel.textContent = `You play ${status.sideToMove}` + (freePawns ? " · free pawns" : "");
   }
   renderCoach();
 }
@@ -1096,6 +1104,32 @@ $("thinkingTime").addEventListener("click", (event) => {
   if (button) setThinkingTime(Number(button.dataset.seconds));
 });
 
+// The pawn rule changes what a legal move is, so it comes with a new game
+async function setFreePawns(on) {
+  if (on === freePawns) return;
+  menu.close();
+  if (!canFreePawns) {
+    toast("Reload the page to use this rule.");
+    return;
+  }
+  const untouched = !lastHuman && plies === 0;
+  const question = on
+    ? "Turn free pawns on? That starts a new game."
+    : "Turn free pawns off? That starts a new game.";
+  if (!untouched && !game_over && !(await ask(question, "New game"))) return;
+  freePawns = on;
+  store.set("freePawns", on);
+  game.setFreePawns(on);
+  strongEngine.variant = variantName();
+  if (coachEngine) coachEngine.variant = variantName();
+  if (coach) coach.forget();
+  setSwitch($("pawnToggle"), on);
+  startNewGame();
+  toast(on ? "Free pawns are on." : "Free pawns are off.");
+  if (on && !store.get("pawnGuideSeen", false)) openGuide(PAWN_GUIDE);
+}
+$("pawnToggle").addEventListener("click", () => setFreePawns(!freePawns));
+
 $("aiVsAi").addEventListener("click", () => {
   menu.close();
   startAiVsAiMatch();
@@ -1278,6 +1312,7 @@ function renderMiniBoard(root, placement, marks = {}) {
   for (const [square, piece] of Object.entries(marks.ghosts || {})) {
     root.append(at(el("div", { class: "ghost" }, el("img", { src: pieceImage(piece), alt: "" })), square));
   }
+  for (const square of marks.dots || []) root.append(at(el("div", { class: "dot" }), square));
   if (marks.arrow) {
     const { from, to } = marks.arrow;
     const x1 = (from.charCodeAt(0) - 97) * 12.5 + 6.25;
@@ -1347,20 +1382,43 @@ const GUIDE = [
   },
 ];
 
+// Shown the first time the free pawn rule is switched on
+const PAWN_GUIDE = [
+  {
+    // The white pawn on e4: forward as always, and now also sideways and back
+    board: "4k3/8/8/3p4/4P3/8/8/4K3",
+    marks: { dots: ["e5", "d4", "f4", "e3"], red: [], last: ["d5"] },
+    text: () => [
+      el("h2", { id: "guideTitle", text: "Pawns can step sideways and back" }),
+      el("p", { text: "A pawn still moves one square forward. With free pawns it may also step one square sideways or backwards, onto an empty square." }),
+      el("p", { text: "Taking stays as it was: one square diagonally forward. Here the pawn on e4 can still take the black pawn on d5. A pawn never takes sideways or backwards." }),
+    ],
+  },
+];
+PAWN_GUIDE.seenKey = "pawnGuideSeen";
+PAWN_GUIDE.kicker = "The free pawn rule";
+GUIDE.seenKey = "guideSeen";
+GUIDE.kicker = "How this chess is different";
+
 const guide = $("guide");
+let guideSteps = GUIDE;
 let guideStep = 0;
 
 function renderGuide() {
-  const step = GUIDE[guideStep];
-  $("guideCount").textContent = `Step ${guideStep + 1} of ${GUIDE.length}`;
+  const step = guideSteps[guideStep];
+  const last = guideStep === guideSteps.length - 1;
+  document.querySelector(".guide-kicker").textContent = guideSteps.kicker;
+  $("guideCount").textContent = guideSteps.length > 1 ? `Step ${guideStep + 1} of ${guideSteps.length}` : "";
   renderMiniBoard($("guideBoard"), step.board, step.marks);
   $("guideText").replaceChildren(...step.text());
-  [...$("guideDots").children].forEach((dot, i) => dot.classList.toggle("on", i === guideStep));
+  $("guideDots").replaceChildren(...(guideSteps.length > 1 ? guideSteps.map((_, i) => el("span", { class: i === guideStep ? "on" : "" })) : []));
   $("guideBack").hidden = guideStep === 0;
-  $("guideNext").textContent = guideStep === GUIDE.length - 1 ? "Start playing" : "Next";
+  $("guideSkip").hidden = guideSteps.length === 1;
+  $("guideNext").textContent = last ? (guideSteps.length === 1 ? "Got it" : "Start playing") : "Next";
 }
 
-function openGuide() {
+function openGuide(steps = GUIDE) {
+  guideSteps = steps;
   guideStep = 0;
   renderGuide();
   if (menu.open) menu.close();
@@ -1368,12 +1426,11 @@ function openGuide() {
 }
 
 function closeGuide() {
-  store.set("guideSeen", true);
   if (guide.open) guide.close();
 }
 
 $("guideNext").addEventListener("click", () => {
-  if (guideStep === GUIDE.length - 1) closeGuide();
+  if (guideStep === guideSteps.length - 1) closeGuide();
   else {
     guideStep++;
     renderGuide();
@@ -1384,14 +1441,16 @@ $("guideBack").addEventListener("click", () => {
   renderGuide();
 });
 $("guideSkip").addEventListener("click", closeGuide);
-guide.addEventListener("close", () => store.set("guideSeen", true));
-$("showGuide").addEventListener("click", openGuide);
-$("showGuideMenu").addEventListener("click", openGuide);
+guide.addEventListener("close", () => store.set(guideSteps.seenKey, true));
+$("showGuide").addEventListener("click", () => openGuide(GUIDE));
+$("showGuideMenu").addEventListener("click", () => openGuide(GUIDE));
+$("showPawnGuide").addEventListener("click", () => openGuide(PAWN_GUIDE));
 
 /* ---------- start ---------- */
 
 setSound(soundEnabled);
 setSwitch($("coachToggle"), coachOn);
+setSwitch($("pawnToggle"), freePawns);
 setThinkingTime([1, 3, 5, 10].includes(thinkingSeconds) ? thinkingSeconds : 1);
 // Music can only start after a click, so a visit always begins in silence
 $("musicToggle").setAttribute("aria-label", "Calm background music, off");

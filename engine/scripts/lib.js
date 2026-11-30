@@ -11,30 +11,13 @@ const ROOT = path.join(__dirname, "..", "..");
 const toWsl = (p) => "/mnt/" + p[0].toLowerCase() + p.slice(2).replace(/\\/g, "/");
 const VARIANTS = toWsl(path.join(ROOT, "engine", "selfcapture.ini"));
 
-// The free pawn rule (see engine/selfcapture.ini), written independently of the
-// Fairy-Stockfish configuration so that the two can be checked against each
-// other: extra quiet pawn steps sideways and backwards in the JS generator.
-function addFreePawns(src) {
-  const a = src.indexOf("function GenerateMoves() {");
-  const b = src.indexOf("function GenerateCaptures() {");
-  if (a < 0 || b < a) throw new Error("could not find the JS move generator");
-  const step = (d) =>
-    `if (GameBoard.pieces[sq + (${d})] == PIECES.EMPTY) AddQuietMove(MOVE(sq, sq + (${d}), PIECES.EMPTY, PIECES.EMPTY, 0));\n`;
-  let gen = src.slice(a, b);
-  const white = "if (isSqOffBoard(sq + 9) == false) {";
-  const black = "if (isSqOffBoard(sq - 9) == false) {";
-  if (!gen.includes(white) || !gen.includes(black)) throw new Error("could not patch the JS pawn moves");
-  gen = gen.replace(white, step(-1) + step(1) + step(-10) + white);
-  gen = gen.replace(black, step(-1) + step(1) + step(10) + black);
-  return src.slice(0, a) + gen + src.slice(b);
-}
-
-// The JS engine file is never modified; a few of its internals are exposed,
-// and optionally the free pawn rule is added, by patching the source text in
-// memory only.
+// The JS engine file is never modified; a few of its internals are exposed by
+// patching the source text in memory only. The free pawn rule (see
+// engine/selfcapture.ini for the engine's side of it) is the JS engine's own
+// setFreePawns() switch, written independently of the Fairy-Stockfish
+// configuration so that the two can be checked against each other.
 function loadJsEngine({ freePawns = false } = {}) {
-  let src = fs.readFileSync(path.join(ROOT, "js", "selfcapture.js"), "utf8");
-  if (freePawns) src = addFreePawns(src);
+  const src = fs.readFileSync(path.join(ROOT, "js", "selfcapture.js"), "utf8");
   const hook = `return {
     __t: {
       perft(d) { perft_leafNodes = 0; Perft(d); return perft_leafNodes; },
@@ -87,7 +70,9 @@ function loadJsEngine({ freePawns = false } = {}) {
   const patched = src.replace(/return \{\s*getFEN: GenerateFEN,/, () => hook);
   if (patched === src) throw new Error("could not hook the JS engine");
   const quiet = { log() {} };
-  return new Function("console", patched + "\nreturn engine;")(quiet)();
+  const js = new Function("console", patched + "\nreturn engine;")(quiet)();
+  js.setFreePawns(freePawns);
+  return js;
 }
 
 class Fsf {

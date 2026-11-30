@@ -837,7 +837,11 @@ const engine = function () {
     GameBoard.ply++;
 
     if (PiecePawn[GameBoard.pieces[from]] == true) {
-      GameBoard.fiftyMove = 0;
+      // With free pawns a pawn step can be undone, so only captures restart
+      // the count towards the 50 move draw
+      if (freePawns == false || (move & MFLAGEP) != 0) {
+        GameBoard.fiftyMove = 0;
+      }
       if ((move & MFLAGPS) != 0) {
         if (side == COLOURS.WHITE) {
           GameBoard.enPas = from + 10;
@@ -1095,6 +1099,22 @@ const engine = function () {
     }
   }
 
+  // The optional free pawn rule: a pawn may also step one square sideways or
+  // backwards onto an empty square. It still captures diagonally forward only.
+  var freePawns = false;
+
+  function AddFreePawnSteps(sq, back) {
+    if (GameBoard.pieces[sq - 1] == PIECES.EMPTY) {
+      AddQuietMove(MOVE(sq, sq - 1, PIECES.EMPTY, PIECES.EMPTY, 0));
+    }
+    if (GameBoard.pieces[sq + 1] == PIECES.EMPTY) {
+      AddQuietMove(MOVE(sq, sq + 1, PIECES.EMPTY, PIECES.EMPTY, 0));
+    }
+    if (GameBoard.pieces[sq + back] == PIECES.EMPTY) {
+      AddQuietMove(MOVE(sq, sq + back, PIECES.EMPTY, PIECES.EMPTY, 0));
+    }
+  }
+
   function GenerateMoves() {
     GameBoard.moveListStart[GameBoard.ply + 1] = GameBoard.moveListStart[GameBoard.ply];
 
@@ -1116,6 +1136,8 @@ const engine = function () {
                     AddQuietMove(MOVE(sq, sq + 20, PIECES.EMPTY, PIECES.EMPTY, MFLAGPS));
                 }
             }
+
+            if (freePawns) AddFreePawnSteps(sq, -10);
 
             if (isSqOffBoard(sq + 9) == false) {
                 // Allow capturing any piece except kings
@@ -1184,6 +1206,8 @@ const engine = function () {
                     AddQuietMove(MOVE(sq, sq - 20, PIECES.EMPTY, PIECES.EMPTY, MFLAGPS));
                 }
             }
+
+            if (freePawns) AddFreePawnSteps(sq, 10);
 
             if (isSqOffBoard(sq - 9) == false) {
                 // Allow capturing any piece except kings
@@ -2464,6 +2488,13 @@ const engine = function () {
     reset: reset,
     gameStatus: gameStatus,
     setThinkingTime: setThinkingTime,
-    evaluatePosition: evaluatePosition
+    evaluatePosition: evaluatePosition,
+    // Turns the free pawn rule on or off; meant to be followed by a new game
+    setFreePawns: function (on) {
+      freePawns = on ? true : false;
+    },
+    getFreePawns: function () {
+      return freePawns;
+    }
   };
 };

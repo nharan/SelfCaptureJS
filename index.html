@@ -21,7 +21,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@500;700&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="assets/styles/cm-chessboard.css" />
-    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="styles.css?v=2" />
   </head>
   <body>
     <div class="page">
@@ -129,6 +129,18 @@
       </section>
 
       <section class="menu-section">
+        <h3>Rules</h3>
+        <div class="menu-row">
+          <span>
+            <span id="pawnSwitchLabel">Free pawns</span>
+            <span class="muted block">Pawns may also step sideways and back.</span>
+          </span>
+          <button type="button" class="switch" id="pawnToggle" role="switch" aria-checked="false" aria-labelledby="pawnSwitchLabel"><span></span></button>
+        </div>
+        <button type="button" class="link left" id="showPawnGuide">Show me how free pawns move</button>
+      </section>
+
+      <section class="menu-section">
         <h3>Watch a game</h3>
         <p class="muted">The computer plays both sides.</p>
         <div class="menu-pair">
@@ -204,7 +216,7 @@
       </div>
       <div class="guide-bottom">
         <button type="button" class="link" id="guideSkip">Skip</button>
-        <div class="guide-dots" id="guideDots" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div class="guide-dots" id="guideDots" aria-hidden="true"></div>
         <div class="guide-nav">
           <button type="button" class="btn" id="guideBack">Back</button>
           <button type="button" class="btn btn-primary" id="guideNext">Next</button>
@@ -238,7 +250,8 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="js/selfcapture.js"></script>
-    <script type="module" src="js/main.js"></script>
+    <!-- The ?v= number changes with each release, so that browsers fetch the new files together -->
+    <script src="js/selfcapture.js?v=2"></script>
+    <script type="module" src="js/main.js?v=2"></script>
   </body>
 </html>
