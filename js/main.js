@@ -1,6 +1,7 @@
 import { Chessboard, MARKER_TYPE, INPUT_EVENT_TYPE } from "../cm-chessboard/Chessboard.js";
 import { StrongEngine } from "./strong-engine.js";
 import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, sideName } from "./coach.js";
+import { CHARACTERS, STYLES, characterById, candidatesFor, styleMove } from "./characters.js";
 import { Music } from "./music.js";
 
 /* ---------- small helpers ---------- */
@@ -99,30 +100,32 @@ let freePawns = canFreePawns && store.get("freePawns", false);
 if (canFreePawns) game.setFreePawns(freePawns);
 const variantName = () => (freePawns ? "selfcapture-freepawns" : "selfcapture");
 
-// How strong the computer plays. 'skill' is the engine's own setting, from
-// -20 to 20; below 20 it sometimes picks a weaker move on purpose. The levels
+// Who the computer plays as: one of the characters in characters.js, each a
+// strength plus a style. The eight strengths (the engine's "Skill Level")
 // were set by test games against each other and against the engine this site
-// used before (engine/scripts/match.js with FSF_OPTIONS). 'quick' levels do
-// not use the thinking time: longer thought does not make them play better.
-//
-// In those games (ten each, 0.1 s a move) every level beat the one below it:
-// 2 over 1 by 6-3, 3 over 2 by 9-1, 4 over 3 by 10-0, 5 over 4 by 9-1,
-// 6 over 5 by 10-0, 7 over 6 by 8-2 and 8 over 7 by 6-4. The old engine lost
-// to skill 5 and beat skill 0, which puts it at level 4.
-const LEVELS = [
-  { name: "Beginner", skill: -20, quick: true, text: "Level 1, Beginner: misses a lot, even pieces left for the taking." },
-  { name: "Novice", skill: -8, quick: true, text: "Level 2, Novice: still gives pieces away, a little less often." },
-  { name: "Easy", skill: -3, quick: true, text: "Level 3, Easy: plays sensible moves and makes mistakes you can punish." },
-  { name: "Medium", skill: 2, quick: true, text: "Level 4, Medium: about as strong as the computer this site had before." },
-  { name: "Tough", skill: 5, quick: true, text: "Level 5, Tough: stronger than the old computer, with fewer mistakes." },
-  { name: "Hard", skill: 9, quick: false, text: "Level 6, Hard: gives little away." },
-  { name: "Expert", skill: 14, quick: false, text: "Level 7, Expert: close to the engine's best." },
-  { name: "Full strength", skill: 20, quick: false, text: "Level 8, Full strength: the engine's best move every time." },
-];
-let level = store.get("level", 4);
-if (!LEVELS[level - 1]) level = 4;
-const currentLevel = () => LEVELS[level - 1];
+// used before (engine/scripts/match.js with FSF_OPTIONS): ten games a pair at
+// 0.1 s a move, each step up winning 6-3, 9-1, 10-0, 9-1, 10-0, 8-2 and 6-4.
+// The old engine lost to skill 5 and beat skill 0, so it sits at the fourth.
+const DEFAULT_OPPONENT = "brick";
+// Visitors who picked a numbered level before characters existed keep its strength
+const savedLevel = store.get("level", null);
+let opponent =
+  characterById(store.get("opponent", null)) ||
+  (savedLevel && CHARACTERS[savedLevel - 1]) ||
+  characterById(DEFAULT_OPPONENT);
 const QUICK_MS = 600;
+
+// Asks the engine for the opponent's move in a position, in the opponent's
+// style. Resolves to { best, pv, score } and, when the style changed the
+// move, 'instead': the move the engine itself would have played.
+async function opponentSearch(fen, movetimeMs) {
+  const reply = await strongEngine.analyse(fen, {
+    movetime: opponent.quick ? Math.min(QUICK_MS, movetimeMs) : movetimeMs,
+    skill: opponent.skill,
+    multipv: candidatesFor(opponent),
+  });
+  return styleMove(fen, reply, opponent, { freePawns }) || reply;
+}
 
 // The computer opponent: the strong engine in a web worker. Peek asks it too.
 const strongEngine = new StrongEngine(variantName());
@@ -395,7 +398,7 @@ function updateStatus() {
   } else {
     humanSide = mover;
     uiState.textContent = status.check ? "Check! Your move" : "Your move";
-    sideLabel.textContent = `You play ${status.sideToMove} · ${currentLevel().name}` + (freePawns ? " · free pawns" : "");
+    sideLabel.textContent = `You play ${status.sideToMove}` + (freePawns ? " · free pawns" : "");
   }
   renderCoach();
 }
@@ -498,8 +501,7 @@ async function playAiMove() {
       found = forcedReply.reply;
       await new Promise((resolve) => setTimeout(resolve, 350));
     } else {
-      const lvl = currentLevel();
-      found = await strongEngine.search(fen, lvl.quick ? Math.min(QUICK_MS, thinkingSeconds * 1000) : thinkingSeconds * 1000, lvl.skill);
+      found = await opponentSearch(fen, thinkingSeconds * 1000);
     }
     forcedReply = null;
     if (epoch !== gameEpoch) return false;
@@ -508,7 +510,8 @@ async function playAiMove() {
     const moveResult = best && game.move(best.slice(0, 2), best.slice(2, 4));
     if (moveResult) {
       plies++;
-      return { moveResult, uci: best, pv: found.pv && found.pv.length ? found.pv : [best], score: found.score };
+      const pv = found.pv && found.pv[0] === best ? found.pv : [best];
+      return { moveResult, uci: best, pv, score: found.score, instead: found.instead || null };
     }
   } catch (error) {
     if (epoch !== gameEpoch) return false;
@@ -542,7 +545,7 @@ async function aiTurn() {
     // Not awaited: the animation does not finish while the page is in the background
     if (!reviewing) board.setPosition(fenNow(), true);
     playMoveSound(played.moveResult);
-    coachAfterReply(played.uci ? { fenBefore, pv: played.pv, score: played.score } : null);
+    coachAfterReply(played.uci ? { fenBefore, pv: played.pv, score: played.score, instead: played.instead } : null);
   }
   if (!aiVsAiRunning && !reviewing) board.enableMoveInput(inputHandler);
   setTimeout(updateStatus, 300);
@@ -726,8 +729,8 @@ async function runPeek() {
         game.setFEN(saved);
         if (over) result = { best: null, fenAfter };
         else {
-          const found = await strongEngine.search(fenAfter, PEEK_MS, currentLevel().skill);
-          result = { best: found.best, pv: found.pv, score: found.score, fenAfter };
+          const found = await opponentSearch(fenAfter, PEEK_MS);
+          result = { best: found.best, pv: found.pv, score: found.score, instead: found.instead || null, fenAfter };
         }
       }
     }
@@ -847,6 +850,11 @@ function coachAfterReply(reply) {
   coachUi.reply = null;
   if (reply && coachAvailable() && !aiVsAiRunning) {
     const said = explainReply(reply.fenBefore, reply.pv, reply.score);
+    if (said && reply.instead) {
+      // The opponent's style chose this move over the engine's own
+      const other = applyMove(parseFen(reply.fenBefore), reply.instead);
+      if (other) said.sentences.push(`That is ${opponent.name}'s style. The strongest move was ${phrase(other.move)}.`);
+    }
     if (said) coachUi.reply = { ...reply, said };
   }
   renderCoach();
@@ -1178,25 +1186,59 @@ $("thinkingTime").addEventListener("click", (event) => {
   if (button) setThinkingTime(Number(button.dataset.seconds));
 });
 
-// The level takes effect with the computer's next move
-function setLevel(wanted, remember = true) {
-  if (!LEVELS[wanted - 1]) return;
-  level = wanted;
-  if (remember) store.set("level", level);
-  for (const button of $("levelPicker").querySelectorAll("button")) {
-    button.setAttribute("aria-pressed", String(Number(button.dataset.level) === level));
-    button.setAttribute("aria-label", `Level ${button.dataset.level}, ${LEVELS[button.dataset.level - 1].name}`);
-  }
-  $("levelText").textContent = currentLevel().text;
-  // What Peek worked out belongs to the old level
+/* ---------- the opponent ---------- */
+
+const opponentDialog = $("opponentDialog");
+
+// A character's picture: its piece on a tile in the colour of its style
+function avatar(character) {
+  return el("span", { class: "avatar tile-" + STYLES[character.style].tile }, el("img", { src: pieceImage(character.piece), alt: "" }));
+}
+
+const strengthOf = (character) => CHARACTERS.indexOf(character) + 1;
+
+function renderOpponent() {
+  $("opponentAvatar").replaceWith(Object.assign(avatar(opponent), { id: "opponentAvatar" }));
+  $("opponentName").textContent = opponent.name;
+  $("opponentSummary").textContent = `${opponent.name}, strength ${strengthOf(opponent)} of ${CHARACTERS.length}. ${opponent.text}`;
+  $("castList").replaceChildren(
+    ...CHARACTERS.map((character) =>
+      el(
+        "button",
+        { type: "button", class: "cast-card", "aria-pressed": String(character === opponent), onclick: () => setOpponent(character) },
+        avatar(character),
+        el(
+          "span",
+          { class: "cast-words" },
+          el("span", { class: "cast-name" }, character.name, el("span", { class: "cast-style", text: STYLES[character.style].label })),
+          el("span", { class: "cast-text", text: character.text }),
+          el("span", { class: "cast-strength", text: `Strength ${strengthOf(character)} of ${CHARACTERS.length}` })
+        )
+      )
+    )
+  );
+}
+
+// The new opponent plays from the computer's next move
+function setOpponent(character, remember = true) {
+  const changed = character !== opponent;
+  opponent = character;
+  if (remember) store.set("opponent", character.id);
+  renderOpponent();
+  // What Peek worked out belongs to the old opponent
   peek.cache.clear();
   forcedReply = null;
-  if (!game_over && !aiThinking) updateStatus();
+  if (opponentDialog.open) opponentDialog.close();
+  if (remember && changed) toast(`You are now playing ${character.name}.`);
 }
-$("levelPicker").addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-level]");
-  if (button) setLevel(Number(button.dataset.level));
-});
+
+function openOpponents() {
+  if (menu.open) menu.close();
+  opponentDialog.showModal();
+}
+$("opponentButton").addEventListener("click", openOpponents);
+$("opponentMenuButton").addEventListener("click", openOpponents);
+$("opponentClose").addEventListener("click", () => opponentDialog.close());
 
 // The pawn rule changes what a legal move is, so it comes with a new game
 async function setFreePawns(on) {
@@ -1541,7 +1583,7 @@ setThinkingTime([1, 3, 5, 10].includes(thinkingSeconds) ? thinkingSeconds : 1);
 $("musicToggle").setAttribute("aria-label", "Calm background music, off");
 
 board.enableMoveInput(inputHandler);
-setLevel(level, false);
+setOpponent(opponent, false);
 updateStatus();
 prepareCoach();
 if (!store.get("guideSeen", false)) openGuide();

@@ -66,12 +66,19 @@ function readOutput(lines) {
     const entry = byRank.get(rank);
     reply.lines.push({ move: entry.pv[0] || null, pv: entry.pv, score: entry.score, depth: entry.depth });
   }
-  // Below full strength the move played need not be the engine's first line
-  const chosen = reply.lines.find((l) => l.move && l.move === reply.best) || reply.lines[0];
+  // Below full strength the move played need not be the engine's first line,
+  // and it can even be a move the engine reported no line for. The reply's
+  // 'pv' always starts with the move played.
+  const first = reply.lines[0];
+  const chosen = reply.lines.find((l) => l.move && l.move === reply.best);
   if (chosen) {
     reply.score = chosen.score;
     reply.depth = chosen.depth;
     reply.pv = chosen.pv;
+  } else if (first) {
+    reply.score = first.score;
+    reply.depth = first.depth;
+    reply.pv = reply.best ? [reply.best] : first.pv;
   }
   reply.lines = reply.lines.filter((l) => l.move);
   return reply;

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Self-Capture Chess: chess where you can capture your own pieces</title>
-    <meta name="description" content="Play Self-Capture Chess free in your browser: normal chess, except you may capture your own pieces. Play the computer at eight levels, with a coach that explains the moves. No sign-up." />
+    <meta name="description" content="Play Self-Capture Chess free in your browser: normal chess, except you may capture your own pieces. Play eight computer opponents, each with its own style, with a coach that explains the moves. No sign-up." />
     <link rel="canonical" href="https://fairchess.com/" />
     <meta name="theme-color" content="#FBF4E4" />
 
@@ -36,7 +36,7 @@
         "@type": "WebApplication",
         "name": "Self-Capture Chess",
         "url": "https://fairchess.com/",
-        "description": "A chess variant where you may capture your own pieces. Play the computer in your browser at eight levels, with a coach that explains the moves.",
+        "description": "A chess variant where you may capture your own pieces. Play eight computer opponents in your browser, each with its own style, with a coach that explains the moves.",
         "applicationCategory": "GameApplication",
         "genre": "Chess variant",
         "operatingSystem": "Any",
@@ -62,7 +62,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@500;700&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="assets/styles/cm-chessboard.css" />
-    <link rel="stylesheet" href="styles.css?v=4" />
+    <link rel="stylesheet" href="styles.css?v=5" />
   </head>
   <body>
     <div class="page">
@@ -101,6 +101,11 @@
           <section class="card status-card" aria-live="polite">
             <p class="status-text" id="uiState">Your move</p>
             <p class="status-side" id="sideLabel">You play white</p>
+            <button type="button" class="opponent-chip" id="opponentButton" aria-haspopup="dialog">
+              <span class="avatar" id="opponentAvatar"></span>
+              <span class="opponent-words"><span class="opponent-versus">Your opponent</span><span class="opponent-name" id="opponentName"></span></span>
+              <span class="opponent-change">Change</span>
+            </button>
           </section>
 
           <section class="card coach-card" id="coachCard" aria-labelledby="coachTitle">
@@ -153,7 +158,7 @@
         <p>That one rule changes a lot. A piece that stands in your way can be removed. A trapped piece can take its way out. A king boxed in by its own pawns can capture one and escape, so many checkmates of normal chess are not checkmate here.</p>
         <h3>What you can do here</h3>
         <ul>
-          <li><strong>Play the computer</strong> at eight levels, from beginner to full strength. It runs in your browser, with no sign-up and nothing to install.</li>
+          <li><strong>Play the computer.</strong> There are eight opponents, from a beginner to the full-strength engine, each with its own style. One of them loves taking its own pieces. Everything runs in your browser, with no sign-up and nothing to install.</li>
           <li><strong>Ask the coach.</strong> It speaks up when a move matters, explains the computer's moves, and shows a better move when you want one.</li>
           <li><strong>Peek</strong> at the computer's reply before you let go of a piece.</li>
           <li><strong>Try free pawns</strong>, an optional rule where pawns may also step sideways and backwards.</li>
@@ -177,18 +182,9 @@
       </div>
 
       <section class="menu-section">
-        <h3 id="levelLabel">Computer strength</h3>
-        <div class="segmented eight" id="levelPicker" role="group" aria-labelledby="levelLabel">
-          <button type="button" data-level="1" aria-pressed="false">1</button>
-          <button type="button" data-level="2" aria-pressed="false">2</button>
-          <button type="button" data-level="3" aria-pressed="false">3</button>
-          <button type="button" data-level="4" aria-pressed="false">4</button>
-          <button type="button" data-level="5" aria-pressed="false">5</button>
-          <button type="button" data-level="6" aria-pressed="false">6</button>
-          <button type="button" data-level="7" aria-pressed="false">7</button>
-          <button type="button" data-level="8" aria-pressed="false">8</button>
-        </div>
-        <p class="muted" id="levelText" aria-live="polite"></p>
+        <h3>Opponent</h3>
+        <p class="muted" id="opponentSummary"></p>
+        <button type="button" class="btn btn-sand wide" id="opponentMenuButton">Choose your opponent</button>
       </section>
 
       <section class="menu-section">
@@ -234,7 +230,7 @@
           <button type="button" data-seconds="5" aria-pressed="false">5 s</button>
           <button type="button" data-seconds="10" aria-pressed="false">10 s</button>
         </div>
-        <p class="muted">Used at levels 6 to 8. The lower levels always answer quickly.</p>
+        <p class="muted">Used by the three strongest opponents. The others always answer quickly.</p>
       </section>
 
       <section class="menu-section">
@@ -274,6 +270,18 @@
         <p>Normal chess rules, plus one: you may capture your own pieces. Only the king is safe.</p>
         <button type="button" class="link" id="showGuideMenu">Show the three-step guide again</button>
       </section>
+    </dialog>
+
+    <!-- The opponents: a strength and a style each -->
+    <dialog class="sheet cast-sheet" id="opponentDialog" aria-labelledby="opponentTitle">
+      <div class="menu-head">
+        <h2 id="opponentTitle">Choose your opponent</h2>
+        <button type="button" class="round-btn small" id="opponentClose" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+        </button>
+      </div>
+      <p class="muted">From easiest to hardest. Each one has its own way of playing.</p>
+      <div class="cast" id="castList"></div>
     </dialog>
 
     <!-- First visit: three-step guide -->
@@ -323,7 +331,7 @@
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
     <!-- The ?v= number changes with each release, so that browsers fetch the new files together -->
-    <script src="js/selfcapture.js?v=4"></script>
-    <script type="module" src="js/main.js?v=4"></script>
+    <script src="js/selfcapture.js?v=5"></script>
+    <script type="module" src="js/main.js?v=5"></script>
   </body>
 </html>
