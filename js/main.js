@@ -99,6 +99,31 @@ let freePawns = canFreePawns && store.get("freePawns", false);
 if (canFreePawns) game.setFreePawns(freePawns);
 const variantName = () => (freePawns ? "selfcapture-freepawns" : "selfcapture");
 
+// How strong the computer plays. 'skill' is the engine's own setting, from
+// -20 to 20; below 20 it sometimes picks a weaker move on purpose. The levels
+// were set by test games against each other and against the engine this site
+// used before (engine/scripts/match.js with FSF_OPTIONS). 'quick' levels do
+// not use the thinking time: longer thought does not make them play better.
+//
+// In those games (ten each, 0.1 s a move) every level beat the one below it:
+// 2 over 1 by 6-3, 3 over 2 by 9-1, 4 over 3 by 10-0, 5 over 4 by 9-1,
+// 6 over 5 by 10-0, 7 over 6 by 8-2 and 8 over 7 by 6-4. The old engine lost
+// to skill 5 and beat skill 0, which puts it at level 4.
+const LEVELS = [
+  { name: "Beginner", skill: -20, quick: true, text: "Level 1, Beginner: misses a lot, even pieces left for the taking." },
+  { name: "Novice", skill: -8, quick: true, text: "Level 2, Novice: still gives pieces away, a little less often." },
+  { name: "Easy", skill: -3, quick: true, text: "Level 3, Easy: plays sensible moves and makes mistakes you can punish." },
+  { name: "Medium", skill: 2, quick: true, text: "Level 4, Medium: about as strong as the computer this site had before." },
+  { name: "Tough", skill: 5, quick: true, text: "Level 5, Tough: stronger than the old computer, with fewer mistakes." },
+  { name: "Hard", skill: 9, quick: false, text: "Level 6, Hard: gives little away." },
+  { name: "Expert", skill: 14, quick: false, text: "Level 7, Expert: close to the engine's best." },
+  { name: "Full strength", skill: 20, quick: false, text: "Level 8, Full strength: the engine's best move every time." },
+];
+let level = store.get("level", 4);
+if (!LEVELS[level - 1]) level = 4;
+const currentLevel = () => LEVELS[level - 1];
+const QUICK_MS = 600;
+
 // The computer opponent: the strong engine in a web worker. Peek asks it too.
 const strongEngine = new StrongEngine(variantName());
 
@@ -370,7 +395,7 @@ function updateStatus() {
   } else {
     humanSide = mover;
     uiState.textContent = status.check ? "Check! Your move" : "Your move";
-    sideLabel.textContent = `You play ${status.sideToMove}` + (freePawns ? " · free pawns" : "");
+    sideLabel.textContent = `You play ${status.sideToMove} · ${currentLevel().name}` + (freePawns ? " · free pawns" : "");
   }
   renderCoach();
 }
@@ -473,7 +498,8 @@ async function playAiMove() {
       found = forcedReply.reply;
       await new Promise((resolve) => setTimeout(resolve, 350));
     } else {
-      found = await strongEngine.search(fen, thinkingSeconds * 1000);
+      const lvl = currentLevel();
+      found = await strongEngine.search(fen, lvl.quick ? Math.min(QUICK_MS, thinkingSeconds * 1000) : thinkingSeconds * 1000, lvl.skill);
     }
     forcedReply = null;
     if (epoch !== gameEpoch) return false;
@@ -700,7 +726,7 @@ async function runPeek() {
         game.setFEN(saved);
         if (over) result = { best: null, fenAfter };
         else {
-          const found = await strongEngine.search(fenAfter, PEEK_MS);
+          const found = await strongEngine.search(fenAfter, PEEK_MS, currentLevel().skill);
           result = { best: found.best, pv: found.pv, score: found.score, fenAfter };
         }
       }
@@ -1152,6 +1178,26 @@ $("thinkingTime").addEventListener("click", (event) => {
   if (button) setThinkingTime(Number(button.dataset.seconds));
 });
 
+// The level takes effect with the computer's next move
+function setLevel(wanted, remember = true) {
+  if (!LEVELS[wanted - 1]) return;
+  level = wanted;
+  if (remember) store.set("level", level);
+  for (const button of $("levelPicker").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.level) === level));
+    button.setAttribute("aria-label", `Level ${button.dataset.level}, ${LEVELS[button.dataset.level - 1].name}`);
+  }
+  $("levelText").textContent = currentLevel().text;
+  // What Peek worked out belongs to the old level
+  peek.cache.clear();
+  forcedReply = null;
+  if (!game_over && !aiThinking) updateStatus();
+}
+$("levelPicker").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-level]");
+  if (button) setLevel(Number(button.dataset.level));
+});
+
 // The pawn rule changes what a legal move is, so it comes with a new game
 async function setFreePawns(on) {
   if (on === freePawns) return;
@@ -1495,6 +1541,7 @@ setThinkingTime([1, 3, 5, 10].includes(thinkingSeconds) ? thinkingSeconds : 1);
 $("musicToggle").setAttribute("aria-label", "Calm background music, off");
 
 board.enableMoveInput(inputHandler);
+setLevel(level, false);
 updateStatus();
 prepareCoach();
 if (!store.get("guideSeen", false)) openGuide();

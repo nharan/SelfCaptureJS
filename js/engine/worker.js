@@ -3,7 +3,7 @@
 // command runs to completion, so a search simply blocks this worker until the
 // best move is known. Requests are answered in the order they arrive.
 //
-// Request:  { id, variant, position, movetime, depth, multipv, searchmoves, hash }
+// Request:  { id, variant, position, movetime, depth, multipv, searchmoves, hash, skill }
 //   variant      a variant from variants.ini, e.g. "selfcapture"
 //   position     what follows "position" in UCI, e.g. "fen <fen>" or "startpos moves e2e4"
 //   movetime     thinking time in milliseconds
@@ -11,10 +11,13 @@
 //   multipv      optional number of lines to report (default 1)
 //   searchmoves  optional list of moves to restrict the search to
 //   hash         optional hash table size in MB (default 64)
+//   skill        optional playing strength, the engine's "Skill Level" from
+//                -20 (weakest) to 20 (full strength, the default). Below 20
+//                the engine sometimes picks a weaker move on purpose.
 // Reply:    { id, best, score, depth, pv, lines } or { id, error }
 //   best      the move in UCI notation (e2e4, e7e8q), or null if there is none
 //   score     { cp } or { mate } from the side to move's point of view
-//   pv        the expected continuation, starting with the best move
+//   pv        the expected continuation, starting with the move played
 //   lines     one { move, pv, score, depth } per reported line, best first
 
 importScripts("fairy-stockfish.js");
@@ -23,6 +26,7 @@ let output = [];
 let currentVariant = null;
 let currentMultiPv = 1;
 let currentHash = 64;
+let currentSkill = 20;
 
 const engineReady = (async () => {
   const [module, variants] = await Promise.all([
@@ -62,20 +66,26 @@ function readOutput(lines) {
     const entry = byRank.get(rank);
     reply.lines.push({ move: entry.pv[0] || null, pv: entry.pv, score: entry.score, depth: entry.depth });
   }
-  const first = reply.lines[0];
-  if (first) {
-    reply.score = first.score;
-    reply.depth = first.depth;
-    reply.pv = first.pv;
+  // Below full strength the move played need not be the engine's first line
+  const chosen = reply.lines.find((l) => l.move && l.move === reply.best) || reply.lines[0];
+  if (chosen) {
+    reply.score = chosen.score;
+    reply.depth = chosen.depth;
+    reply.pv = chosen.pv;
   }
   reply.lines = reply.lines.filter((l) => l.move);
   return reply;
 }
 
 onmessage = async (event) => {
-  const { id, variant, position, movetime, depth, multipv, searchmoves, hash } = event.data;
+  const { id, variant, position, movetime, depth, multipv, searchmoves, hash, skill } = event.data;
   try {
     const send = await engineReady;
+    const wantedSkill = Number.isFinite(skill) ? Math.max(-20, Math.min(20, Math.round(skill))) : 20;
+    if (wantedSkill !== currentSkill) {
+      send("setoption name Skill Level value " + wantedSkill);
+      currentSkill = wantedSkill;
+    }
     if (hash && hash !== currentHash) {
       send("setoption name Hash value " + hash);
       currentHash = hash;

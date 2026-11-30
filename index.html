@@ -3,8 +3,49 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Play Self-Capture Chess - a chess variant where you can capture your own pieces" />
-    <title>Self-Capture Chess</title>
+    <title>Self-Capture Chess: chess where you can capture your own pieces</title>
+    <meta name="description" content="Play Self-Capture Chess free in your browser: normal chess, except you may capture your own pieces. Play the computer at eight levels, with a coach that explains the moves. No sign-up." />
+    <link rel="canonical" href="https://fairchess.com/" />
+    <meta name="theme-color" content="#FBF4E4" />
+
+    <!-- The icon on the browser tab and on a phone's home screen -->
+    <link rel="icon" href="assets/images/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="assets/images/icon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="assets/images/apple-touch-icon.png" />
+    <link rel="manifest" href="site.webmanifest" />
+
+    <!-- The title, text and picture shown when the link is shared -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Self-Capture Chess" />
+    <meta property="og:title" content="Self-Capture Chess" />
+    <meta property="og:description" content="Chess where you can capture your own pieces. Only the king is safe. Free in your browser, with a coach that explains the moves." />
+    <meta property="og:url" content="https://fairchess.com/" />
+    <meta property="og:image" content="https://fairchess.com/assets/images/share.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A chess board where a white bishop is about to capture its own pawn, beside the words Self-Capture Chess." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Self-Capture Chess" />
+    <meta name="twitter:description" content="Chess where you can capture your own pieces. Only the king is safe. Free in your browser, with a coach that explains the moves." />
+    <meta name="twitter:image" content="https://fairchess.com/assets/images/share.png" />
+
+    <!-- The same facts in the form search engines read -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Self-Capture Chess",
+        "url": "https://fairchess.com/",
+        "description": "A chess variant where you may capture your own pieces. Play the computer in your browser at eight levels, with a coach that explains the moves.",
+        "applicationCategory": "GameApplication",
+        "genre": "Chess variant",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires JavaScript",
+        "image": "https://fairchess.com/assets/images/share.png",
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+      }
+    </script>
 
     <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-1M4K1B9WWW"></script>
@@ -21,7 +62,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@500;700&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="assets/styles/cm-chessboard.css" />
-    <link rel="stylesheet" href="styles.css?v=3" />
+    <link rel="stylesheet" href="styles.css?v=4" />
   </head>
   <body>
     <div class="page">
@@ -104,6 +145,21 @@
         </div>
       </main>
 
+      <noscript><p class="about">Self-Capture Chess runs in your browser and needs JavaScript switched on.</p></noscript>
+
+      <section class="about" aria-labelledby="aboutTitle">
+        <h2 id="aboutTitle">What is Self-Capture Chess?</h2>
+        <p>Self-Capture Chess is chess with one extra rule: you may capture your own pieces. A piece takes one of its own side the same way it takes an enemy piece. Only the king can never be captured.</p>
+        <p>That one rule changes a lot. A piece that stands in your way can be removed. A trapped piece can take its way out. A king boxed in by its own pawns can capture one and escape, so many checkmates of normal chess are not checkmate here.</p>
+        <h3>What you can do here</h3>
+        <ul>
+          <li><strong>Play the computer</strong> at eight levels, from beginner to full strength. It runs in your browser, with no sign-up and nothing to install.</li>
+          <li><strong>Ask the coach.</strong> It speaks up when a move matters, explains the computer's moves, and shows a better move when you want one.</li>
+          <li><strong>Peek</strong> at the computer's reply before you let go of a piece.</li>
+          <li><strong>Try free pawns</strong>, an optional rule where pawns may also step sideways and backwards.</li>
+        </ul>
+      </section>
+
       <footer class="footer">
         <span>© 2023 Self-Capture Chess</span>
         <span>Computer opponent: Fairy-Stockfish, GPL-3.0 (<a href="js/engine/SOURCE.md">source</a>)</span>
@@ -119,6 +175,21 @@
           <svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
         </button>
       </div>
+
+      <section class="menu-section">
+        <h3 id="levelLabel">Computer strength</h3>
+        <div class="segmented eight" id="levelPicker" role="group" aria-labelledby="levelLabel">
+          <button type="button" data-level="1" aria-pressed="false">1</button>
+          <button type="button" data-level="2" aria-pressed="false">2</button>
+          <button type="button" data-level="3" aria-pressed="false">3</button>
+          <button type="button" data-level="4" aria-pressed="false">4</button>
+          <button type="button" data-level="5" aria-pressed="false">5</button>
+          <button type="button" data-level="6" aria-pressed="false">6</button>
+          <button type="button" data-level="7" aria-pressed="false">7</button>
+          <button type="button" data-level="8" aria-pressed="false">8</button>
+        </div>
+        <p class="muted" id="levelText" aria-live="polite"></p>
+      </section>
 
       <section class="menu-section">
         <h3>Coach</h3>
@@ -163,6 +234,7 @@
           <button type="button" data-seconds="5" aria-pressed="false">5 s</button>
           <button type="button" data-seconds="10" aria-pressed="false">10 s</button>
         </div>
+        <p class="muted">Used at levels 6 to 8. The lower levels always answer quickly.</p>
       </section>
 
       <section class="menu-section">
@@ -251,7 +323,7 @@
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
     <!-- The ?v= number changes with each release, so that browsers fetch the new files together -->
-    <script src="js/selfcapture.js?v=3"></script>
-    <script type="module" src="js/main.js?v=3"></script>
+    <script src="js/selfcapture.js?v=4"></script>
+    <script type="module" src="js/main.js?v=4"></script>
   </body>
 </html>

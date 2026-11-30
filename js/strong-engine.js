@@ -65,8 +65,10 @@ export class StrongEngine {
 
   // Resolves to { best, score, depth, pv } for the position given as a FEN.
   // 'best' is a move like "e2e4" or "e7e8q", or null if there is no legal move.
-  search(fen, movetimeMs) {
-    return this.request(fen, { movetime: movetimeMs });
+  // 'skill' is the playing strength from -20 to 20 (see worker.js); left out,
+  // the engine plays at full strength.
+  search(fen, movetimeMs, skill) {
+    return this.request(fen, { movetime: movetimeMs, skill });
   }
 
   // Like search(), with more control: { movetime, depth, multipv, searchmoves }.

@@ -3,6 +3,9 @@
 // rules. Every random opening is played twice with colours swapped.
 //
 //   node engine/scripts/match.js [openings] [fsfMovetimeMs] [seed]
+//
+// FSF_OPTIONS='{"Skill Level":-10}' sets engine options, e.g. to measure how
+// strong a difficulty level of the website is against the old opponent.
 
 const { loadJsEngine, Fsf, mulberry32 } = require("./lib");
 
@@ -14,7 +17,9 @@ async function main() {
   const rnd = mulberry32(+(process.argv[4] || 99));
   const js = loadJsEngine();
   const fsf = new Fsf();
-  await fsf.init("selfcapture", { Threads: 1, Hash: 64 });
+  const extra = process.env.FSF_OPTIONS ? JSON.parse(process.env.FSF_OPTIONS) : {};
+  await fsf.init("selfcapture", { Threads: 1, Hash: 64, ...extra });
+  if (process.env.FSF_OPTIONS) console.log("engine options: " + process.env.FSF_OPTIONS);
 
   const score = { fsf: 0, js: 0, draw: 0 };
   const selfCaps = { fsf: 0, js: 0 };
