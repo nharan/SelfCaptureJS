@@ -1,10 +1,10 @@
 import { Chessboard, MARKER_TYPE, INPUT_EVENT_TYPE } from "../cm-chessboard/Chessboard.js";
 // The ?v= numbers are set together by tools/set-version.js, so that a browser
 // never runs a new copy of this file with an older copy of another.
-import { StrongEngine } from "./strong-engine.js?v=10";
-import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, san, sideName } from "./coach.js?v=10";
-import { CHARACTERS, LEVELS, STYLES, characterById, levelOf, chooseMove } from "./characters.js?v=10";
-import { Music } from "./music.js?v=10";
+import { StrongEngine } from "./strong-engine.js?v=11";
+import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, san, sideName, winChance } from "./coach.js?v=11";
+import { CHARACTERS, LEVELS, STYLES, characterById, levelOf, chooseMove } from "./characters.js?v=11";
+import { Music } from "./music.js?v=11";
 
 /* ---------- small helpers ---------- */
 
@@ -131,9 +131,11 @@ const moverFor = (fen) => (watch && aiVsAiRunning ? watch[fen.split(" ")[1]] : o
 // Asks the engine for the computer's move in a position, in the style of the
 // character who is to move. Resolves to { best, pv, score } and, when the
 // style changed the move, 'instead': the move the engine would have played.
-function opponentSearch(fen, movetimeMs) {
+// 'extra': moves not yet played that lead from the board to 'fen' (Peek).
+function opponentSearch(fen, movetimeMs, extra = []) {
   const who = moverFor(fen);
-  return chooseMove(fen, who, (position, limits) => strongEngine.analyse(position, limits), {
+  const position = enginePosition(fen, extra);
+  return chooseMove(fen, who, (asked, limits) => strongEngine.analyse(asked, { ...limits, position, expect: asked }), {
     freePawns,
     movetime: who.quick ? Math.min(QUICK_MS, movetimeMs) : movetimeMs,
   });
@@ -449,7 +451,7 @@ function humanMove(from, to) {
   lastHuman = { fenBefore, uci: from + to + (promotes ? "q" : ""), plies };
   plies++;
   watch = null;
-  recordMove(fenBefore, lastHuman.uci);
+  lastHuman.record = recordMove(fenBefore, lastHuman.uci);
   positionChanged();
   setLastMove(from, to);
   // The reply Peek showed is the reply that is played
@@ -558,7 +560,7 @@ async function aiTurn() {
     return false;
   }
   if (played) {
-    recordMove(fenBefore, played.uci || movedBetween(fenBefore, fenNow()));
+    recordMove(fenBefore, played.uci || movedBetween(fenBefore, fenNow()), played.score);
     positionChanged();
     if (played.uci) setLastMove(played.uci.slice(0, 2), played.uci.slice(2, 4));
     else setLastMove(null);
@@ -704,13 +706,81 @@ const moves = [];
 // The move being looked back at, or null when the board shows the game
 let viewing = null;
 
-function recordMove(fenBefore, uci) {
+// The position for the engine, given as the game so far: its start and every
+// move since. From a bare position the engine can not know what has already
+// occurred, and a winning side would walk into a draw by repetition.
+function enginePosition(fen, extra = []) {
+  const line = moves.map((m) => m.uci).concat(extra);
+  if (!moves.length || line.some((uci) => !uci)) return "fen " + fen;
+  return `fen ${moves[0].fenBefore} moves ${line.join(" ")}`;
+}
+
+// 'score' is the engine's, for the side that moved, when it is known
+function recordMove(fenBefore, uci, score = null) {
+  // The rules engine always promotes to a queen, whatever the move says
+  if (uci && uci.length > 4) uci = uci.slice(0, 4) + "q";
   const pos = parseFen(fenBefore);
   const step = uci ? applyMove(pos, uci) : null;
   let text = step ? san(pos, uci) : "?";
-  if ((game.gameStatus().over || "").startsWith("Checkmate")) text = text.replace(/\+?$/, "#");
-  moves.push({ fenBefore, fenAfter: fenNow(), uci, text, own: !!(step && step.move.own), turn: pos.turn, number: pos.full });
+  const over = game.gameStatus().over || "";
+  if (over.startsWith("Checkmate")) text = text.replace(/\+?$/, "#");
+  // Who is ahead after the move, from White's side. A finished game is certain.
+  let ahead = forWhite(score, pos.turn);
+  if (over.startsWith("Checkmate")) ahead = { mate: pos.turn === "w" ? 1 : -1, done: true };
+  else if (over) ahead = { cp: 0 };
+  const record = { fenBefore, fenAfter: fenNow(), uci, text, own: !!(step && step.move.own), turn: pos.turn, number: pos.full, eval: ahead };
+  moves.push(record);
+  return record;
 }
+
+/* ---------- who is ahead ---------- */
+
+let evalOn = store.get("evalBar", true);
+// The side at the bottom of the board
+let viewFrom = "w";
+
+// An engine score as White sees it; 'mover' is the side it was given for
+function forWhite(score, mover) {
+  if (!score || mover === "w") return score;
+  return score.mate !== undefined ? { mate: -score.mate } : { cp: -score.cp };
+}
+
+// Draws the bar for a score from White's side; null when nothing is known yet
+function showEval(score) {
+  const bar = $("evalBar");
+  bar.hidden = !evalOn;
+  bar.classList.toggle("flipped", viewFrom === "b");
+  $("evalFill").style.height = (winChance(score) * 100).toFixed(1) + "%";
+  let text = "0.0";
+  let words = "even";
+  if (score && score.mate !== undefined) {
+    const side = score.mate > 0 ? "White" : "Black";
+    text = score.done ? "#" : "M" + Math.abs(score.mate);
+    words = score.done ? `${side} has won` : `${side} mates in ${Math.abs(score.mate)}`;
+  } else if (score) {
+    const pawns = Math.max(-99, Math.min(99, score.cp / 100));
+    text = (pawns > 0 ? "+" : "") + pawns.toFixed(1);
+    if (Math.abs(pawns) >= 0.05) words = `${pawns > 0 ? "White" : "Black"} by ${Math.abs(pawns).toFixed(1)}`;
+  }
+  $("evalLabel").textContent = text;
+  bar.setAttribute("aria-label", "Who is ahead: " + words);
+}
+
+// The latest score known for the position shown: the board's, or that of the
+// move being looked back at
+function drawEval() {
+  let score = null;
+  for (let i = viewing === null ? moves.length - 1 : viewing; i >= 0 && !score; i--) score = moves[i].eval;
+  showEval(score);
+}
+
+function setEvalBar(on) {
+  evalOn = on;
+  store.set("evalBar", on);
+  setSwitch($("evalToggle"), on);
+  drawEval();
+}
+$("evalToggle").addEventListener("click", () => setEvalBar(!evalOn));
 
 const moveLabel = (m) => `${m.number}${m.turn === "w" ? "." : "..."} ${m.text}`;
 
@@ -734,6 +804,7 @@ function renderMoves() {
   list.replaceChildren(...items);
   $("movesEmpty").hidden = moves.length > 0;
   $("copyMoves").hidden = moves.length === 0;
+  drawEval();
   const current = list.querySelector('[aria-current="true"]');
   if (current) list.scrollTop = Math.max(0, current.offsetTop - list.clientHeight + current.offsetHeight + 6);
 }
@@ -854,6 +925,8 @@ async function runPeek() {
   const key = from + to;
   try {
     const saved = fenNow();
+    const mover = pieceAt(from, saved);
+    const promotes = mover && mover.toLowerCase() === "p" && (to[1] === "8" || to[1] === "1");
     let result = null;
     if (game.move(from, to)) {
       const fenAfter = fenNow();
@@ -867,7 +940,7 @@ async function runPeek() {
         game.setFEN(saved);
         if (over) result = { best: null, fenAfter };
         else {
-          const found = await opponentSearch(fenAfter, PEEK_MS);
+          const found = await opponentSearch(fenAfter, PEEK_MS, [from + to + (promotes ? "q" : "")]);
           result = { best: found.best, pv: found.pv, score: found.score, instead: found.instead || null, fenAfter };
         }
       }
@@ -969,6 +1042,11 @@ function coachAfterHumanMove(move) {
   getCoach()
     .judgeMove(move.fenBefore, move.uci)
     .then((judgement) => {
+      // The coach's score for the move also feeds the bar beside the board
+      if (judgement && asked.record && !asked.record.eval) {
+        asked.record.eval = forWhite(judgement.played.score, judgement.me);
+        drawEval();
+      }
       if (lastHuman !== asked) return;
       coachUi.judging = false;
       const said = judgement && explainJudgement(judgement);
@@ -1499,7 +1577,10 @@ $("makeMove").addEventListener("click", () => {
 });
 
 $("flipBoard").addEventListener("click", () => {
-  board.setOrientation(board.getOrientation() === "w" ? "b" : "w", true);
+  // The board turns over a moment later; the bar is told which way now
+  viewFrom = viewFrom === "w" ? "b" : "w";
+  board.setOrientation(viewFrom, true);
+  drawEval();
   redrawOverlay();
 });
 
@@ -1752,6 +1833,8 @@ $("showPawnGuide").addEventListener("click", () => openGuide(PAWN_GUIDE));
 
 setSound(soundEnabled);
 setSwitch($("coachToggle"), coachOn);
+setSwitch($("evalToggle"), evalOn);
+drawEval();
 setSwitch($("pawnToggle"), freePawns);
 setThinkingTime([1, 3, 5, 10].includes(thinkingSeconds) ? thinkingSeconds : 1);
 // Music can only start after a click, so a visit always begins in silence

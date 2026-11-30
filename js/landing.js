@@ -1,6 +1,6 @@
 // The front page: the small boards that show the rules, the example that
 // plays on the first screen, and the cast.
-import { CHARACTERS, LEVELS, STYLES } from "./characters.js?v=10";
+import { CHARACTERS, LEVELS, STYLES } from "./characters.js?v=11";
 
 const FILES = "abcdefgh";
 const SVG = "http://www.w3.org/2000/svg";

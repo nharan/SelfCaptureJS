@@ -10,7 +10,7 @@
 //
 // No page code here, so the same file runs in the test scripts.
 
-import { parseFen, applyMove, attacksFrom, inCheck } from "./coach.js?v=10";
+import { parseFen, applyMove, attacksFrom, inCheck } from "./coach.js?v=11";
 
 export const LEVELS = [
   { id: "new", name: "New to chess", text: "Still finding their feet. Good for a first game." },

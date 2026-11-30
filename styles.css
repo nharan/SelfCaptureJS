@@ -234,6 +234,43 @@ h1 {
   font-size: 15px;
 }
 
+/* ---------- who is ahead: a bar beside the board ---------- */
+
+.board-row { display: flex; align-items: stretch; gap: 10px; }
+.board-row .board-container { flex: 1 1 auto; min-width: 0; }
+.eval-bar {
+  position: relative;
+  flex: none;
+  width: 26px;
+  border: 3px solid var(--ink);
+  border-radius: 13px;
+  background: var(--ink);
+  overflow: hidden;
+}
+/* White's share, from White's side of the board */
+.eval-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 50%;
+  background: var(--card);
+  transition: height 0.5s ease;
+}
+.eval-bar.flipped .eval-fill { bottom: auto; top: 0; }
+/* Dark on the white part and white on the dark part, whichever it is over */
+.eval-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 5px;
+  text-align: center;
+  font: 700 10.5px/1 var(--body);
+  letter-spacing: -0.02em;
+  color: #fff;
+  mix-blend-mode: difference;
+}
+
 /* ---------- the list of moves, under the board ---------- */
 
 .moves-strip {
@@ -732,6 +769,9 @@ dialog::backdrop { background: rgba(35, 40, 56, 0.45); }
 
 @media (max-width: 720px) {
   .page { padding: 16px 16px 24px; gap: 18px; }
+  .board-row { gap: 6px; }
+  .eval-bar { width: 16px; border-width: 2px; border-radius: 8px; }
+  .eval-label { display: none; }
   h1 { font-size: 20px; }
   .logo { display: none; }
   .topbar { flex-wrap: nowrap; gap: 10px; }
@@ -765,5 +805,6 @@ dialog::backdrop { background: rgba(35, 40, 56, 0.45); }
 
 @media (prefers-reduced-motion: reduce) {
   .switch span { transition: none; }
+  .eval-fill { transition: none; }
   .mark-flash { animation-duration: 0.01s; }
 }

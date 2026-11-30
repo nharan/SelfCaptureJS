@@ -44,7 +44,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@500;700&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="assets/styles/cm-chessboard.css" />
-    <link rel="stylesheet" href="styles.css?v=10" />
+    <link rel="stylesheet" href="styles.css?v=11" />
   </head>
   <body>
     <div class="page">
@@ -69,9 +69,16 @@
 
       <main class="layout">
         <div class="board-column">
-          <div class="board-container" id="boardContainer">
-            <div id="board"></div>
-            <div class="board-overlay" id="boardOverlay" aria-hidden="true"></div>
+          <div class="board-row">
+            <!-- Who is ahead, by the engine's score: White's share from the bottom -->
+            <div class="eval-bar" id="evalBar" role="img" aria-label="Who is ahead: even">
+              <div class="eval-fill" id="evalFill"></div>
+              <span class="eval-label" id="evalLabel">0.0</span>
+            </div>
+            <div class="board-container" id="boardContainer">
+              <div id="board"></div>
+              <div class="board-overlay" id="boardOverlay" aria-hidden="true"></div>
+            </div>
           </div>
           <div class="review-bar" id="reviewBar" hidden>
             <span id="reviewText">Looking back at your move.</span>
@@ -170,6 +177,10 @@
         <div class="menu-row">
           <span id="coachSwitchLabel">Comment on my moves</span>
           <button type="button" class="switch" id="coachToggle" role="switch" aria-checked="true" aria-labelledby="coachSwitchLabel"><span></span></button>
+        </div>
+        <div class="menu-row">
+          <span id="evalSwitchLabel">Show who is ahead, beside the board</span>
+          <button type="button" class="switch" id="evalToggle" role="switch" aria-checked="true" aria-labelledby="evalSwitchLabel"><span></span></button>
         </div>
       </section>
 
@@ -314,7 +325,7 @@
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
     <!-- The ?v= number changes with each release, so that browsers fetch the new files together -->
-    <script src="js/selfcapture.js?v=10"></script>
-    <script type="module" src="js/main.js?v=10"></script>
+    <script src="js/selfcapture.js?v=11"></script>
+    <script type="module" src="js/main.js?v=11"></script>
   </body>
 </html>

@@ -6,6 +6,8 @@
 // Request:  { id, variant, position, movetime, depth, multipv, searchmoves, hash, skill }
 //   variant      a variant from variants.ini, e.g. "selfcapture"
 //   position     what follows "position" in UCI, e.g. "fen <fen>" or "startpos moves e2e4"
+//   expect       optional: the FEN that 'position' must lead to, when it is
+//                given as a start and moves; used instead if the two differ
 //   movetime     thinking time in milliseconds
 //   depth        optional search depth limit (with or instead of movetime)
 //   multipv      optional number of lines to report (default 1)
@@ -33,7 +35,7 @@ const engineReady = (async () => {
     FairyStockfish({ print: (line) => output.push(line), printErr: (line) => output.push(line) }),
     // Numbered with the page's files (tools/set-version.js): it holds piece
     // values as well as rules, so it changes more often than the engine
-    fetch("variants.ini?v=10").then((r) => {
+    fetch("variants.ini?v=11").then((r) => {
       if (!r.ok) throw new Error("variants.ini: HTTP " + r.status);
       return r.text();
     }),
@@ -87,7 +89,7 @@ function readOutput(lines) {
 }
 
 onmessage = async (event) => {
-  const { id, variant, position, movetime, depth, multipv, searchmoves, hash, skill } = event.data;
+  const { id, variant, position, expect, movetime, depth, multipv, searchmoves, hash, skill } = event.data;
   try {
     const send = await engineReady;
     const wantedSkill = Number.isFinite(skill) ? Math.max(-20, Math.min(20, Math.round(skill))) : 20;
@@ -111,6 +113,17 @@ onmessage = async (event) => {
     }
     output = [];
     send("position " + position);
+    if (expect) {
+      // The position came as a game (a start and its moves), so that the
+      // engine knows which positions have already occurred. The board it
+      // arrives at must be the page's own; if not, the page's position is
+      // used as it is.
+      send("d");
+      const shown = output.find((line) => line.startsWith("Fen: "));
+      const board = (fen) => fen.trim().split(/\s+/).slice(0, 2).join(" ");
+      if (!shown || board(shown.slice(5)) !== board(expect)) send("position fen " + expect);
+      output = [];
+    }
     let go = "go";
     if (depth) go += " depth " + (depth | 0);
     if (movetime || !depth) go += " movetime " + Math.max(10, movetime | 0);
