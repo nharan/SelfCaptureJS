@@ -20,6 +20,10 @@ What the modifications do:
 
 - `selfCapture` variant option: pieces may capture pieces of their own side,
   except the king, with the search treating such moves as sacrifices
+- `freePawns` variant option: pawns may also step one square sideways or
+  backwards onto an empty square. The pawn stays the engine's own pawn, so
+  its evaluation of pawns still applies; endgame knowledge that assumes
+  pawns only go forward is switched off
 - a single-threaded mode (`SINGLE_THREADED`) in which UCI commands are executed
   one at a time through an exported `uci_command` function
 - custom pawn types count as pawns when judging drawish endgames
