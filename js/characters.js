@@ -10,7 +10,7 @@
 //
 // No page code here, so the same file runs in the test scripts.
 
-import { parseFen, applyMove } from "./coach.js?v=6";
+import { parseFen, applyMove } from "./coach.js?v=7";
 
 export const LEVELS = [
   { id: "new", name: "New to chess", text: "Still finding their feet. Good for a first game." },
@@ -21,15 +21,21 @@ export const LEVELS = [
 ];
 
 // What each quirk is called on a character's card
+// Every level has someone who plays with this game's own rule, taking their
+// own pieces, each in a different way; and one character is built around the
+// free pawn rule.
 export const STYLES = {
   plain: "No quirks",
+  // this game's own rules
   wild: "Self-capturer",
+  pawneater: "Pawn eater",
+  opener: "Line opener",
+  dancer: "Pawn dancer",
+  // ordinary chess habits
   attacker: "Attacker",
   solid: "Solid",
-  pawns: "Pawn pusher",
   queen: "Queen lover",
   knights: "Knight hopper",
-  trader: "Trader",
   checker: "Check hunter",
 };
 
@@ -43,22 +49,31 @@ export const STYLES = {
 // measure, and strength changes steeply with skill between -8 and 9, so
 // these are approximate. Within a level the weakest comes first.
 //
-//   Otis  0-6 (4 draws) against plain -20     Juno  3-6 against plain -20
+//   Otis  0-6 (4 draws) against plain -20
+//   Juno  6-6 (8 draws) against plain -20 with free pawns on, 8-7 with them
+//         off (twenty games each). With the rule on, 27% of her moves were
+//         sideways or backward pawn steps, against the plain engine's 9%.
+//   Ravi  6-2 against plain -8, 1-9 against plain -3
 //   Quinn 8-2 against plain -8                Dara  10-0 against plain -8, 5-5 against plain -3
 //   Bruno 3-7 against plain 2                 Kit   9-0 against plain 2
 //   Jules 4-6 against plain 5                 Zara  4-5 against plain 9
-//   Tariq 7-2 against plain 9                 Ines  7-1 against plain 9
+//   Tariq 10-5 against plain 9 (twenty games) Ines  7-1 against plain 9
 //   Sofia 4-5 against plain 14                Ivo   5-3 against plain 14, 1-7 against plain 20
+//
+// Ravi and Tariq take their own pieces on few moves (about one in twenty and
+// one in thirty that the engine would not have played). Even so, each lost to
+// a plain player of its own skill nine games in ten, which is why their skill
+// is set above their level's.
 export const CHARACTERS = [
   { id: "otis", name: "Otis", level: "new", skill: -5, style: "wild", window: 320, quick: true,
     text: "Takes his own pieces just to see what happens. Usually nothing good." },
-  { id: "juno", name: "Juno", level: "new", skill: -5, style: "pawns", window: 300, quick: true,
-    text: "Pushes pawns whenever she can, whether or not it helps." },
+  { id: "juno", name: "Juno", level: "new", skill: -4, style: "dancer", window: 250, quick: true, rule: "freePawns",
+    text: "Can't leave her pawns alone. With free pawns on, she shuffles them sideways and back all game." },
   { id: "milo", name: "Milo", level: "new", skill: -20, style: "plain", quick: true,
     text: "Still learning how the pieces move. Leaves them hanging, and misses yours." },
 
-  { id: "ravi", name: "Ravi", level: "beginner", skill: -8, style: "plain", quick: true,
-    text: "Plays sensible moves and overlooks most tactics." },
+  { id: "ravi", name: "Ravi", level: "beginner", skill: -3, style: "pawneater", window: 250, quick: true,
+    text: "Takes his own pawns to get them out of the way. Never anything bigger." },
   { id: "quinn", name: "Quinn", level: "beginner", skill: -3, style: "queen", window: 220, quick: true,
     text: "Brings the queen out early and keeps moving her." },
   { id: "dara", name: "Dara", level: "beginner", skill: -3, style: "attacker", window: 160, quick: true,
@@ -73,8 +88,8 @@ export const CHARACTERS = [
 
   { id: "zara", name: "Zara", level: "advanced", skill: 12, style: "attacker", window: 120, quick: false,
     text: "Comes straight at your king and gives little away." },
-  { id: "tariq", name: "Tariq", level: "advanced", skill: 12, style: "trader", window: 100, quick: false,
-    text: "Swaps pieces off whenever the trade is fair, then outplays you in the ending." },
+  { id: "tariq", name: "Tariq", level: "advanced", skill: 14, style: "opener", window: 200, quick: false,
+    text: "His rooks, bishops and queen take whatever of his own blocks their line." },
   { id: "ines", name: "Ines", level: "advanced", skill: 14, style: "checker", window: 110, quick: false,
     text: "Never passes up a check. Keep your king tucked away." },
 
@@ -112,12 +127,14 @@ const centipawns = (score) => (score.mate !== undefined ? (score.mate > 0 ? 1000
 function suits(style, m, freePawns) {
   switch (style) {
     case "wild": return m.own || (freePawns && !!m.freeStep);
+    case "pawneater": return m.own && m.captured === "p";
+    case "opener": return m.own && "rbq".includes(m.type);
+    // Sideways and backward steps when the rule allows them, else pawn pushes
+    case "dancer": return freePawns ? !!m.freeStep : m.type === "p" && !m.captured;
     case "attacker": return m.check || (!!m.captured && !m.own);
     case "solid": return !m.captured && !m.check && !m.freeStep;
-    case "pawns": return m.type === "p" && !m.captured && !m.freeStep;
     case "queen": return m.type === "q" && !m.own;
     case "knights": return m.type === "n" && !m.own;
-    case "trader": return !!m.captured && !m.own;
     case "checker": return m.check;
     default: return false;
   }
@@ -144,7 +161,7 @@ export function styleMove(fen, reply, character, { freePawns = false } = {}) {
     if (gap > character.window) continue;
     const step = applyMove(pos, line.move);
     if (!step || !suits(character.style, step.move, freePawns)) continue;
-    if (step.move.freeStep && gap > Math.min(character.window, FREE_STEP_WINDOW)) continue;
+    if (character.style === "wild" && step.move.freeStep && gap > Math.min(character.window, FREE_STEP_WINDOW)) continue;
     if (!pick || centipawns(line.score) > centipawns(pick.score)) pick = line;
   }
   return pick ? { best: pick.move, pv: pick.pv, score: pick.score, instead: reply.best } : null;

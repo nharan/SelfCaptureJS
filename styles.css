@@ -309,6 +309,7 @@ h1 {
 .cast-name { font-family: var(--display); font-weight: 600; font-size: 20px; line-height: 1.1; }
 .cast-style { font-family: var(--display); font-weight: 600; font-size: 13px; background: var(--card); border: 2px solid var(--ink); border-radius: 12px; padding: 1px 9px; white-space: nowrap; }
 .cast-text { font-size: 14px; line-height: 1.35; }
+.cast-rule { font-size: 13px; font-weight: 600; border-top: 2px dashed var(--ink); padding-top: 6px; margin-top: 2px; align-self: stretch; }
 
 .coach-card { padding: 18px 22px 20px; display: flex; flex-direction: column; gap: 12px; }
 .coach-card.off { display: none; }
@@ -692,7 +693,7 @@ dialog::backdrop { background: rgba(35, 40, 56, 0.45); }
   .cast { grid-template-columns: minmax(0, 1fr); }
   .cast-card { flex-direction: row; flex-wrap: wrap; text-align: left; align-items: center; gap: 4px 12px; }
   .cast-card .avatar.large { width: 64px; height: 64px; border-radius: 16px; }
-  .cast-card .cast-text { flex: 1 1 100%; }
+  .cast-card .cast-text, .cast-card .cast-rule { flex: 1 1 100%; }
   .opponent-name { font-size: 18px; }
   .coach-headline { font-size: 21px; }
   .peek-card { padding: 10px 12px 10px 16px; }

@@ -1,10 +1,10 @@
 import { Chessboard, MARKER_TYPE, INPUT_EVENT_TYPE } from "../cm-chessboard/Chessboard.js";
 // The ?v= numbers are set together by tools/set-version.js, so that a browser
 // never runs a new copy of this file with an older copy of another.
-import { StrongEngine } from "./strong-engine.js?v=6";
-import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, sideName } from "./coach.js?v=6";
-import { CHARACTERS, LEVELS, STYLES, characterById, levelOf, candidatesFor, styleMove } from "./characters.js?v=6";
-import { Music } from "./music.js?v=6";
+import { StrongEngine } from "./strong-engine.js?v=7";
+import { Coach, explainJudgement, explainReply, parseFen, applyMove, phrase, sideName } from "./coach.js?v=7";
+import { CHARACTERS, LEVELS, STYLES, characterById, levelOf, candidatesFor, styleMove } from "./characters.js?v=7";
+import { Music } from "./music.js?v=7";
 
 /* ---------- small helpers ---------- */
 
@@ -1221,7 +1221,8 @@ function renderOpponent() {
               avatar(character, "large"),
               el("span", { class: "cast-name", text: character.name }),
               el("span", { class: "cast-style", text: STYLES[character.style] }),
-              el("span", { class: "cast-text", text: character.text })
+              el("span", { class: "cast-text", text: character.text }),
+              character.rule === "freePawns" ? el("span", { class: "cast-rule", text: freePawns ? "Free pawns are on" : "Best with free pawns on" }) : null
             )
           )
         )
@@ -1240,7 +1241,20 @@ function setOpponent(character, remember = true) {
   peek.cache.clear();
   forcedReply = null;
   if (opponentDialog.open) opponentDialog.close();
-  if (remember && changed) toast(`You are now playing ${character.name}.`);
+  if (remember && changed) {
+    toast(`You are now playing ${character.name}.`);
+    offerRule(character);
+  }
+}
+
+// A character built around the free pawn rule offers to switch it on
+async function offerRule(character) {
+  if (character.rule !== "freePawns" || freePawns || !canFreePawns) return;
+  const untouched = !lastHuman && plies === 0;
+  const question =
+    `${character.name} plays best with free pawns on: pawns may also step sideways and back. Turn the rule on?` +
+    (untouched || game_over ? "" : " That starts a new game.");
+  if (await ask(question, "Turn on", "Not now")) setFreePawns(true, true);
 }
 
 function openOpponents() {
@@ -1252,9 +1266,10 @@ $("opponentMenuButton").addEventListener("click", openOpponents);
 $("opponentClose").addEventListener("click", () => opponentDialog.close());
 
 // The pawn rule changes what a legal move is, so it comes with a new game
-async function setFreePawns(on) {
+// ('agreed': the player has already been asked)
+async function setFreePawns(on, agreed = false) {
   if (on === freePawns) return;
-  menu.close();
+  if (menu.open) menu.close();
   if (!canFreePawns) {
     toast("Reload the page to use this rule.");
     return;
@@ -1263,7 +1278,7 @@ async function setFreePawns(on) {
   const question = on
     ? "Turn free pawns on? That starts a new game."
     : "Turn free pawns off? That starts a new game.";
-  if (!untouched && !game_over && !(await ask(question, "New game"))) return;
+  if (!agreed && !untouched && !game_over && !(await ask(question, "New game"))) return;
   freePawns = on;
   store.set("freePawns", on);
   game.setFreePawns(on);
@@ -1271,6 +1286,8 @@ async function setFreePawns(on) {
   if (coachEngine) coachEngine.variant = variantName();
   if (coach) coach.forget();
   setSwitch($("pawnToggle"), on);
+  // A card says whether its rule is on
+  renderOpponent();
   startNewGame();
   toast(on ? "Free pawns are on." : "Free pawns are off.");
   if (on && !store.get("pawnGuideSeen", false)) openGuide(PAWN_GUIDE);
@@ -1305,10 +1322,11 @@ $("setFEN").addEventListener("click", () => {
 
 /* ---------- main buttons ---------- */
 
-function ask(question, yes) {
+function ask(question, yes, no = "Keep playing") {
   const dialog = $("confirmDialog");
   $("confirmText").textContent = question;
   $("confirmYes").textContent = yes;
+  $("confirmNo").textContent = no;
   return new Promise((resolve) => {
     const done = (answer) => () => {
       dialog.close();
